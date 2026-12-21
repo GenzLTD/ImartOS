@@ -1,6 +1,11 @@
 /node_modules
 /oh_modules
 /local.properties
+/build-profile.json5
+*.p12
+*.cer
+*.p7b
+*.csr
 /.idea
 **/build
 /.hvigor

@@ -1,0 +1,59 @@
+{
+  // 复制本文件为 build-profile.json5 后填写真实签名信息
+  // 生成方式：devecocli signature generate --force（会自动写入 build-profile.json5）
+  // 注意：build-profile.json5 已加入 .gitignore，切勿将真实密码提交到 git
+  app: {
+    signingConfigs: [
+      {
+        name: 'default',
+        type: 'HarmonyOS',
+        material: {
+          certpath: '<本机路径>/.ohos/config/<证书文件>.cer',
+          keyAlias: 'debugKey',
+          keyPassword: '<由 devecocli 生成，勿手填>',
+          profile: '<本机路径>/.ohos/config/<profile文件>.p7b',
+          signAlg: 'SHA256withECDSA',
+          storeFile: '<本机路径>/.ohos/config/<密钥库文件>.p12',
+          storePassword: '<由 devecocli 生成，勿手填>',
+        },
+      },
+    ],
+    products: [
+      {
+        name: 'default',
+        signingConfig: 'default',
+        targetSdkVersion: '26.0.0',
+        compatibleSdkVersion: '6.1.1(24)',
+        runtimeOS: 'HarmonyOS',
+        buildOption: {
+          strictMode: {
+            caseSensitiveCheck: true,
+            useNormalizedOHMUrl: true,
+          },
+        },
+      },
+    ],
+    buildModeSet: [
+      {
+        name: 'debug',
+      },
+      {
+        name: 'release',
+      },
+    ],
+  },
+  modules: [
+    {
+      name: 'entry',
+      srcPath: './entry',
+      targets: [
+        {
+          name: 'default',
+          applyToProducts: [
+            'default',
+          ],
+        },
+      ],
+    },
+  ],
+}
