@@ -1,6 +1,6 @@
 # device-link-v1 — 设备 ↔ 鸿蒙伴侣 短链协议
 
-> 版本：v1.0 · 2026-12-22 · 状态：提案（未实现）
+> 版本：v1.1 · 2026-12-22 · 状态：提案（未实现）
 > 唯一真源：本文件位于 `ImartOS/docs/device-link-v1.md`，其它仓以**原样拷贝**方式引用，不各自改写。
 
 ## 0. 为什么需要它
@@ -35,6 +35,20 @@ looma-zervi / zervi-rust
 
 与 `jobfair-checkin-v1.json` 的 `passport.ntag_allows` / `ntag_forbids` 保持一致，本协议不新增任何"设备可持有"的字段类型。
 
+### 1.1 本文件引入的标识符声明
+
+按 ADR 0014（标识符与 UUID 口径）登记本协议引入的全部标识符及类别，供阶段 1 契约清单引用：
+
+| 标识符 | 形态 | 类别 | 依据 / 边界 |
+|---|---|---|---|
+| `m`（消息 id） | 8 hex | **C 类 · 业务句柄** | 仅在单次 BLE 连接内唯一，允许回绕，不跨连接、不持久化；不得当全局唯一 ID 或幂等键 |
+| `short_id` | 4–32 位字母数字 | **C 类 · 业务句柄** | 查询句柄，非 UUID、非凭证；正则 `^[A-Za-z0-9]{4,32}$` |
+| BLE GATT Service/RX/TX UUID | 随机完整 128-bit | **D 类 · 协议常量** | 编译期固定、永不变化；不得套蓝牙基础 UUID 后缀；不适用 v4 版本位要求（ADR 0014 D1 例外）|
+| `\n` 分帧终止符 | 0x0A | **D 类 · 协议常量** | 见 §2.2 |
+| `err.code` 枚举 | 见 §3.6 | **D 类 · 协议常量** | 新增需升协议版本 |
+
+**本文件不引入 A 类业务 UUID**：`device-link-v1` 里设备身份 = `short_id` + BLE 广播名（`Passport-XXXX`），二者均不可当鉴权依据；如需设备稳定身份，须另立 ADR 定义密钥对/凭证机制，不得复用 `short_id` 或 BLE UUID。
+
 ## 2. 传输层
 
 ### 2.1 主链路：BLE GATT
@@ -42,9 +56,11 @@ looma-zervi / zervi-rust
 | 项 | 约定 |
 |---|---|
 | 角色 | Passport = peripheral（GATT server）；ImartOS = central（client） |
-| Service | 自定义 128-bit UUID：`0000d1e0-0000-1000-8000-00805f9b34fb` |
-| RX char | `0000d1e1-…`（write / write-no-response，手机 → 设备） |
-| TX char | `0000d1e2-…`（notify，设备 → 手机） |
+| Service | 自定义 128-bit UUID：`f037f70b-31a1-4734-864f-bf17913f39bc` |
+| RX char | `0c289b39-d3e3-46e2-99e0-a8f1f5a0d555`（write / write-no-response，手机 → 设备） |
+| TX char | `02536e6f-96a2-4efb-91ae-d133d27a084e`（notify，设备 → 手机） |
+
+> 三个 UUID 均为**随机生成的完整 128-bit 值**，不得套用蓝牙基础 UUID 后缀 `0000xxxx-0000-1000-8000-00805f9b34fb`（该形态是 Bluetooth SIG 保留给 16-bit 分配号的，自定义 Service 使用会冒充已注册服务并与已分配编号冲突）。按 ADR 0014 D1 例外，它们是 D 类协议常量，不适用 v4 版本位要求。
 | MTU | 请求协商 ≥ 128；可用 MTU < 64 时设备回 `err{code:"MTU_TOO_SMALL"}` |
 | 设备名 | `Passport-XXXX`（XXXX = short_id 后 4 位大写，仅用于发现，不参与鉴权） |
 
@@ -74,7 +90,7 @@ BLE 单次 write 长度受 MTU 限制，**不能假设一条 JSON 一次写完**
 |---|---|---|---|
 | `v` | int | ✅ | 恒为 `1` |
 | `t` | string | ✅ | 消息类型，见下 |
-| `m` | string | ✅ | 消息 id，发送方生成，8 位十六进制；应答必须回填同值 |
+| `m` | string | ✅ | 消息 id，发送方生成，8 位十六进制；应答必须回填同值。**仅在单次 BLE 连接内唯一，允许回绕，不跨连接、不持久化**；不得当全局唯一 ID 或幂等键 |
 | `d` | object | 视类型 | 载荷 |
 
 ### 3.1 `hello`（手机 → 设备）
@@ -90,7 +106,7 @@ BLE 单次 write 长度受 MTU 限制，**不能假设一条 JSON 一次写完**
   "proto":[1],
   "fw":"passport-pilot/6de97c3",
   "short_id":"defc",
-  "entry_url":"https://api.szbolent.com/j/evt_001?short_id=defc",
+  "entry_url":"https://api.szbolent.com/j/9f3c2a71-5b8e-4d60-9a12-7e4f1c8b3d05?short_id=defc",
   "screen":{"w":240,"h":320},
   "keys":3,
   "psram":false
@@ -225,3 +241,4 @@ BLE 单次 write 长度受 MTU 限制，**不能假设一条 JSON 一次写完**
 | 版本 | 日期 | 变更 |
 |---|---|---|
 | v1.0 | 2026-12-22 | 首版：BLE + 分帧 + 6 消息 + 状态机 + 测试向量 + 隐私红线 |
+| v1.1 | 2026-12-22 | 对齐 ADR 0014：三处 BLE UUID 改为随机完整 128-bit（原 `0000d1e0-…` 系蓝牙基础 UUID 形态占位符）；新增 §1.1 标识符声明（C 类 `m`/`short_id`、D 类协议常量）；补 `m` 连接内唯一边界；`entry_url` 示例 event_id 由自造 `evt_001` 改为 UUIDv4 |

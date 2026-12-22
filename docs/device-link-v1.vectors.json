@@ -9,7 +9,7 @@
     },
     {
       "id": "hello_ack_configured",
-      "raw": "{\"v\":1,\"t\":\"hello_ack\",\"m\":\"a1b2c3d4\",\"d\":{\"proto\":[1],\"fw\":\"passport-pilot/6de97c3\",\"short_id\":\"defc\",\"entry_url\":\"https://api.szbolent.com/j/evt_001?short_id=defc\",\"screen\":{\"w\":240,\"h\":320},\"keys\":3,\"psram\":false}}\n"
+      "raw": "{\"v\":1,\"t\":\"hello_ack\",\"m\":\"a1b2c3d4\",\"d\":{\"proto\":[1],\"fw\":\"passport-pilot/6de97c3\",\"short_id\":\"defc\",\"entry_url\":\"https://api.szbolent.com/j/9f3c2a71-5b8e-4d60-9a12-7e4f1c8b3d05?short_id=defc\",\"screen\":{\"w\":240,\"h\":320},\"keys\":3,\"psram\":false}}\n"
     },
     {
       "id": "hello_ack_unconfigured",
