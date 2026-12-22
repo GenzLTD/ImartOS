@@ -1,49 +1,62 @@
 /**
- * GatewayProfile —— 网关（MQTT broker）的编译期配置
+ * GatewayProfile —— YeDall 后端服务基址的编译期配置
  *
- * 移植自 PlanetX-harmony 的 shared-core/api/gatewayProfile.ets，
- * 但配置载荷由 HTTP origin 换成 MQTT broker 端点。
+ * 移植自 PlanetX-harmony 的 shared-core/api/gatewayProfile.ets 的「形态」：
+ * 编译期开关 + 兜底常量，运行时覆盖值由 GatewayConfig 提供。
  *
- * 开关语义（编译期决定形态）：
- *   USE_LOCAL_BROKER = false → 恒走云端 CLOUD_BROKER，运行时覆盖值不生效
- *   USE_LOCAL_BROKER = true  → 优先取运行时覆盖值，缺失时回落 LOCAL_BROKER
+ * 与 PlanetX 的差异：PlanetX 只有一个 HTTP origin，ImartOS 需要三个后端基址
+ * （auth / device / ai），因此载荷由 string 换成 ServiceHosts。
  *
- * 运行时覆盖值由 GatewayConfig 通过 Preferences 读写，改地址不需要重编。
+ * 与 MQTT 无关：本 App 不直连 EMQX，设备状态由后端经 REST/SSE 提供。
+ *
+ * 端口规划 v1.1（宿主映射）：
+ *   auth   8101 -> 容器 3001
+ *   device 8102 -> 容器 3002
+ *   ai     8103 -> 容器 3003
  */
 
-export interface BrokerEndpoint {
-  host: string;
-  port: number;
-  useTls: boolean;
-  topicPrefix: string;
+export interface ServiceHosts {
+  auth: string;
+  device: string;
+  ai: string;
+}
+
+export interface ServicePorts {
+  auth: number;
+  device: number;
+  ai: number;
 }
 
 /** 是否处于本地联调形态；发布形态应置为 false */
-export const USE_LOCAL_BROKER: boolean = true;
+export const USE_LOCAL_HOSTS: boolean = true;
 
-/** 本地联调兜底地址（未设置覆盖值时使用） */
-export const LOCAL_BROKER: BrokerEndpoint = {
-  host: '192.168.1.106',
-  port: 1883,
-  useTls: false,
-  topicPrefix: 'imartos'
+/** 本地联调兜底基址：10.0.2.2 是模拟器访问宿主机的固定地址 */
+export const LOCAL_HOSTS: ServiceHosts = {
+  auth: 'http://10.0.2.2:8101',
+  device: 'http://10.0.2.2:8102',
+  ai: 'http://10.0.2.2:8103'
 };
 
-/** 云端地址（USE_LOCAL_BROKER = false 时恒用） */
-export const CLOUD_BROKER: BrokerEndpoint = {
-  host: 'api.szbolent.com',
-  port: 8883,
-  useTls: true,
-  topicPrefix: 'imartos'
+/** 本地联调默认端口，便于用户只输入主机地址时推导出三基址 */
+export const LOCAL_PORTS: ServicePorts = {
+  auth: 8101,
+  device: 8102,
+  ai: 8103
+};
+
+/** 云端基址（USE_LOCAL_HOSTS = false 时恒用） */
+export const CLOUD_HOSTS: ServiceHosts = {
+  auth: 'https://api.yedall.com',
+  device: 'https://api.yedall.com',
+  ai: 'https://api.yedall.com'
 };
 
 /** 拷贝一份，避免调用方拿到共享常量后原地修改 */
-export function cloneEndpoint(source: BrokerEndpoint): BrokerEndpoint {
-  const copy: BrokerEndpoint = {
-    host: source.host,
-    port: source.port,
-    useTls: source.useTls,
-    topicPrefix: source.topicPrefix
+export function cloneHosts(source: ServiceHosts): ServiceHosts {
+  const copy: ServiceHosts = {
+    auth: source.auth,
+    device: source.device,
+    ai: source.ai
   };
   return copy;
 }
