@@ -1,0 +1,106 @@
+{
+  "contract": "device-link-v1",
+  "version": 1,
+  "note": "三仓共用测试向量。frames[].raw 为待发送字节（含结尾 \\n），fragmentations[].size 为单次 write 长度。实现必须得到 identical reassembly 与相同的 err.code。",
+  "frames": [
+    {
+      "id": "hello_basic",
+      "raw": "{\"v\":1,\"t\":\"hello\",\"m\":\"a1b2c3d4\",\"d\":{\"proto\":[1],\"client\":\"imartos/0.1.0\"}}\n"
+    },
+    {
+      "id": "hello_ack_configured",
+      "raw": "{\"v\":1,\"t\":\"hello_ack\",\"m\":\"a1b2c3d4\",\"d\":{\"proto\":[1],\"fw\":\"passport-pilot/6de97c3\",\"short_id\":\"defc\",\"entry_url\":\"https://api.szbolent.com/j/evt_001?short_id=defc\",\"screen\":{\"w\":240,\"h\":320},\"keys\":3,\"psram\":false}}\n"
+    },
+    {
+      "id": "hello_ack_unconfigured",
+      "raw": "{\"v\":1,\"t\":\"hello_ack\",\"m\":\"a1b2c3d4\",\"d\":{\"proto\":[1],\"fw\":\"passport-pilot/6de97c3\",\"short_id\":\"defc\",\"entry_url\":\"\",\"screen\":{\"w\":240,\"h\":320},\"keys\":3,\"psram\":false}}\n"
+    },
+    {
+      "id": "result_show_codecare",
+      "raw": "{\"v\":1,\"t\":\"result_show\",\"m\":\"e5f60718\",\"d\":{\"kind\":\"jobfair.checkin\",\"status\":\"ok\",\"headline\":\"签到成功\",\"lines\":[\"09:42 入场\",\"今日 3 个匹配岗位\"],\"ttl_s\":120}}\n"
+    },
+    {
+      "id": "result_ack_false",
+      "raw": "{\"v\":1,\"t\":\"result_ack\",\"m\":\"e5f60718\",\"d\":{\"shown\":false}}\n"
+    },
+    {
+      "id": "ping",
+      "raw": "{\"v\":1,\"t\":\"ping\",\"m\":\"00000001\",\"d\":{}}\n"
+    }
+  ],
+  "reassembly_cases": [
+    {
+      "id": "single_write",
+      "frame": "hello_basic",
+      "writes": [9999],
+      "expect": { "frames": 1, "t": "hello", "m": "a1b2c3d4" }
+    },
+    {
+      "id": "twenty_byte_chunks",
+      "frame": "result_show_codecare",
+      "writes": [20],
+      "expect": { "frames": 1, "t": "result_show", "identical_json": true }
+    },
+    {
+      "id": "utf8_split_across_writes",
+      "frame": "result_show_codecare",
+      "writes": [20],
+      "expect": { "frames": 1, "no_replacement_char": true, "headline": "签到成功" }
+    },
+    {
+      "id": "two_frames_one_write",
+      "raw": "{\"v\":1,\"t\":\"ping\",\"m\":\"00000001\",\"d\":{}}\n{\"v\":1,\"t\":\"ping\",\"m\":\"00000002\",\"d\":{}}\n",
+      "writes": [9999],
+      "expect": { "frames": 2 }
+    }
+  ],
+  "error_cases": [
+    {
+      "id": "frame_too_large",
+      "raw_prefix": "{\"v\":1,\"t\":\"result_show\",\"m\":\"deadbeef\",\"d\":{\"kind\":\"jobfair.checkin\",\"status\":\"ok\",\"headline\":\"签到成功\",\"lines\":[\"09:42 入场\",\"今日 3 个匹配岗位\"],\"ttl_s\":120,\"pad\":\"",
+      "raw_padding_bytes": 1025,
+      "expect": { "code": "FRAME_TOO_LARGE", "buffer_cleared": true }
+    },
+    {
+      "id": "unknown_type",
+      "raw": "{\"v\":1,\"t\":\"nope\",\"m\":\"00000003\",\"d\":{}}\n",
+      "expect": { "code": "UNKNOWN_TYPE", "disconnect": false }
+    },
+    {
+      "id": "not_ready_before_hello",
+      "raw": "{\"v\":1,\"t\":\"result_show\",\"m\":\"00000004\",\"d\":{\"kind\":\"jobfair.checkin\",\"status\":\"ok\",\"headline\":\"x\",\"lines\":[],\"ttl_s\":60}}\n",
+      "expect": { "code": "NOT_READY" }
+    },
+    {
+      "id": "proto_unsupported",
+      "raw": "{\"v\":1,\"t\":\"hello\",\"m\":\"00000005\",\"d\":{\"proto\":[2],\"client\":\"imartos/0.1.0\"}}\n",
+      "expect": { "code": "PROTO_UNSUPPORTED", "disconnect": true }
+    },
+    {
+      "id": "bad_json",
+      "raw": "{not json}\n",
+      "expect": { "code": "BAD_JSON" }
+    }
+  ],
+  "timing": {
+    "partial_frame_timeout_ms": 2000,
+    "hello_timeout_ms": 10000,
+    "ping_interval_ms": 10000,
+    "ping_miss_limit": 3,
+    "advertising_window_ms": 60000
+  },
+  "limits": {
+    "max_frame_bytes": 1024,
+    "min_mtu": 64,
+    "headline_max_chars": 24,
+    "line_max_chars": 20,
+    "max_lines": 3,
+    "ttl_s_range": [30, 600]
+  },
+  "privacy": {
+    "forbidden_substrings_in_any_frame": ["token", "Bearer", "password"],
+    "device_persisted_keys": ["short_id", "entry_url", "fw"],
+    "ntag_allows": ["entry_url", "short_id"],
+    "ntag_forbids": ["token", "resume", "school", "major", "gender", "grade", "portrait"]
+  }
+}
