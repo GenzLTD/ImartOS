@@ -8,6 +8,7 @@
  */
 
 import { common } from '@kit.AbilityKit';
+import { router } from '@kit.ArkUI';
 import { GatewayConfig } from '../platform-adapter/GatewayConfig';
 import { ServiceHosts } from '../platform-adapter/GatewayProfile';
 import { HealthProbe, ProbeResult } from '../platform-adapter/HealthProbe';
@@ -239,6 +240,14 @@ struct Index {
           .fontColor('#8A8A8E')
           .width('100%')
           .textAlign(TextAlign.Center)
+
+        Button('打开设备链路（device-link-v1）')
+          .width('100%')
+          .height(44)
+          .backgroundColor('#1A1A1A')
+          .onClick(() => {
+            router.pushUrl({ url: 'pages/DeviceLinkPage' });
+          })
       }
       .padding({ left: 20, right: 20, top: 20, bottom: 28 })
       .width('100%')
