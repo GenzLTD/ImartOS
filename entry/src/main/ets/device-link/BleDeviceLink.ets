@@ -38,6 +38,7 @@ export class BleDeviceLink implements SessionSink {
   private tickTimer: number = -1;
   private scanning: boolean = false;
   private discovered: boolean = false;
+  private writeChain: Promise<void> = Promise.resolve();
   private foundDevices: DiscoveredDevice[] = [];
 
   onStateChanged: (state: LinkState) => void = () => {
@@ -176,7 +177,11 @@ export class BleDeviceLink implements SessionSink {
     }
     this.onLogLine(`tx: ${text}`);
     const bytes: Uint8Array = FrameCodec.encode(`${text}\n`);
-    this.writeChunks(client, rx, bytes);
+    // 串行化：HarmonyOS 不允许在上一次写回调完成前发起新的写，
+    // ping/pong 与业务帧并发时会触发 2900099 甚至断连。用 Promise 链排队。
+    this.writeChain = this.writeChain.then(() => {
+      return this.writeChunks(client, rx, bytes);
+    });
   }
 
   /**
@@ -201,7 +206,7 @@ export class BleDeviceLink implements SessionSink {
         descriptors: []
       };
       try {
-        await client.writeCharacteristicValue(payload, ble.GattWriteType.WRITE_NO_RESPONSE);
+        await client.writeCharacteristicValue(payload, ble.GattWriteType.WRITE);
       } catch (error) {
         this.onLogLine(`写入失败@${offset}：${BleDeviceLink.errorText(error)}`);
         return;
