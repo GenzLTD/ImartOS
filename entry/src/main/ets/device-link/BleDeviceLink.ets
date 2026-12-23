@@ -37,6 +37,7 @@ export class BleDeviceLink implements SessionSink {
   private txChar: ble.BLECharacteristic | null = null;
   private tickTimer: number = -1;
   private scanning: boolean = false;
+  private discovered: boolean = false;
   private foundDevices: DiscoveredDevice[] = [];
 
   onStateChanged: (state: LinkState) => void = () => {
@@ -110,7 +111,7 @@ export class BleDeviceLink implements SessionSink {
       client.on('BLEConnectionStateChange', (state: ble.BLEConnectionChangeState) => {
         this.onLogLine(`连接状态：${state.state}`);
         if (state.state === 2) {
-          this.discoverServices(client);
+          this.requestMtu(client);
         } else if (state.state === 0) {
           this.stopTick();
           this.session.onDisconnected();
@@ -118,6 +119,10 @@ export class BleDeviceLink implements SessionSink {
       });
       client.on('BLECharacteristicChange', (value: ble.BLECharacteristic) => {
         this.onNotify(value.characteristicValue);
+      });
+      client.on('BLEMtuChange', (mtu: number) => {
+        this.onLogLine(`MTU 协商结果：${mtu}`);
+        this.beginDiscoveryOnce(client);
       });
       client.connect();
       this.onLogLine(`正在连接 ${deviceId}…`);
@@ -144,12 +149,14 @@ export class BleDeviceLink implements SessionSink {
     this.client = null;
     this.rxChar = null;
     this.txChar = null;
+    this.discovered = false;
     if (client === null) {
       return;
     }
     try {
       client.off('BLEConnectionStateChange');
       client.off('BLECharacteristicChange');
+      client.off('BLEMtuChange');
       client.disconnect();
       client.close();
     } catch (error) {
@@ -169,17 +176,37 @@ export class BleDeviceLink implements SessionSink {
     }
     this.onLogLine(`tx: ${text}`);
     const bytes: Uint8Array = FrameCodec.encode(`${text}\n`);
-    const buffer: ArrayBuffer = new ArrayBuffer(bytes.length);
-    new Uint8Array(buffer).set(bytes);
-    const payload: ble.BLECharacteristic = {
-      serviceUuid: rx.serviceUuid,
-      characteristicUuid: rx.characteristicUuid,
-      characteristicValue: buffer,
-      descriptors: []
-    };
-    client.writeCharacteristicValue(payload, ble.GattWriteType.WRITE).catch((err: Error) => {
-      this.onLogLine(`写入失败：${err.message}`);
-    });
+    this.writeChunks(client, rx, bytes);
+  }
+
+  /**
+   * 按 MTU=23 的安全上限（20 字节）顺序分片写入。
+   * 未协商 MTU 时单次 ATT 写上限只有 20 字节，整帧直接写会因超长被设备拒绝；
+   * 设备侧 LinkFramer 按换行重组字节流，分片写可正确拼回一整帧。
+   */
+  private async writeChunks(client: ble.GattClientDevice, rx: ble.BLECharacteristic,
+    bytes: Uint8Array): Promise<void> {
+    const CHUNK: number = 20;
+    for (let offset = 0; offset < bytes.length; offset += CHUNK) {
+      const end: number = offset + CHUNK < bytes.length ? offset + CHUNK : bytes.length;
+      const buffer: ArrayBuffer = new ArrayBuffer(end - offset);
+      const view: Uint8Array = new Uint8Array(buffer);
+      for (let i = offset; i < end; i++) {
+        view[i - offset] = bytes[i];
+      }
+      const payload: ble.BLECharacteristic = {
+        serviceUuid: rx.serviceUuid,
+        characteristicUuid: rx.characteristicUuid,
+        characteristicValue: buffer,
+        descriptors: []
+      };
+      try {
+        await client.writeCharacteristicValue(payload, ble.GattWriteType.WRITE_NO_RESPONSE);
+      } catch (error) {
+        this.onLogLine(`写入失败@${offset}：${BleDeviceLink.errorText(error)}`);
+        return;
+      }
+    }
   }
 
   onState(state: LinkState): void {
@@ -200,20 +227,48 @@ export class BleDeviceLink implements SessionSink {
 
   // ---- 内部 ----
 
+  /**
+   * 连接成功后协商 MTU（协议要求 ≥64，这里取 247）：
+   * 由 BLEMtuChange 回调驱动后续服务发现；1.5s 内未回调则兜底继续。
+   */
+  private requestMtu(client: ble.GattClientDevice): void {
+    this.discovered = false;
+    try {
+      client.setBLEMtuSize(247);
+      this.onLogLine('请求 MTU=247');
+    } catch (error) {
+      this.onLogLine(`MTU 请求失败：${BleDeviceLink.errorText(error)}`);
+      this.beginDiscoveryOnce(client);
+      return;
+    }
+    setTimeout(() => {
+      this.beginDiscoveryOnce(client);
+    }, 1500);
+  }
+
+  /** 保证只触发一次服务发现（MTU 回调与兜底定时器二选一） */
+  private beginDiscoveryOnce(client: ble.GattClientDevice): void {
+    if (this.discovered) {
+      return;
+    }
+    this.discovered = true;
+    this.discoverServices(client);
+  }
+
   private discoverServices(client: ble.GattClientDevice): void {
     client.getServices().then((services: Array<ble.GattService>) => {
+      this.onLogLine(`发现 ${services.length} 个服务`);
       for (let i = 0; i < services.length; i++) {
         const service: ble.GattService = services[i];
-        if (service.serviceUuid.toLowerCase() !== SERVICE_UUID) {
-          continue;
-        }
         for (let j = 0; j < service.characteristics.length; j++) {
           const ch: ble.BLECharacteristic = service.characteristics[j];
           const uuid: string = ch.characteristicUuid.toLowerCase();
-          if (uuid === RX_CHAR_UUID) {
-            this.rxChar = ch;
-          } else if (uuid === TX_CHAR_UUID) {
-            this.txChar = ch;
+          if (service.serviceUuid.toLowerCase() === SERVICE_UUID) {
+            if (uuid === RX_CHAR_UUID) {
+              this.rxChar = ch;
+            } else if (uuid === TX_CHAR_UUID) {
+              this.txChar = ch;
+            }
           }
         }
       }
