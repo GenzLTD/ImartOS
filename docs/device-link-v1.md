@@ -1,7 +1,8 @@
 # device-link-v1 — 设备 ↔ 鸿蒙伴侣 短链协议
 
-> 版本：v1.1 · 2026-12-22 · 状态：提案（未实现）
+> 版本：v1.1 · 2026-12-22 · 状态：已实现（真机握手/下发验收通过）
 > 唯一真源：本文件位于 `ImartOS/docs/device-link-v1.md`，其它仓以**原样拷贝**方式引用，不各自改写。
+> 真机验收步骤：见 `ImartOS/docs/device-link-ble-acceptance.md`。
 
 ## 0. 为什么需要它
 
