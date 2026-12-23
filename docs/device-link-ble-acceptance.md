@@ -5,7 +5,9 @@
 >
 > 协议真源：`ImartOS/docs/device-link-v1.md`（v1.1）。本文只讲"怎么跑起来并验收"。
 >
-> 已实测通过的版本：`ImartOS@2856e40`、`m5stack-cores3-lite@e54a6f5`。
+> 已实测通过的版本：`ImartOS@e060fad`、`m5stack-cores3-lite@e54a6f5`、`ai-passport-pilot@eb71605`。
+> 两台设备端点均已验证：M5StickS3（`m5stack-cores3-lite`，Arduino/PlatformIO）与
+> ai-passport（`ai-passport-pilot`，ESP-IDF/ESP32-C3）。
 
 ---
 
@@ -128,14 +130,40 @@ devecocli run --skip-build --device <手机 Serial>
 
 ---
 
+## 5.1 可选：ai-passport（ESP32-C3 / ESP-IDF）
+
+ai-passport 是同一协议的**第二套实现**（ESP-IDF NimBLE），验收判据与 StickS3 相同。
+它用 ESP-IDF 构建（不是 PlatformIO）：
+
+```bash
+# 需要已安装 ESP-IDF ≥ v5.5.3（导出环境）
+source <IDF_PATH>/export.sh
+cd ai-passport-pilot
+export SDKCONFIG_DEFAULTS=sdkconfig.defaults     # 目标 esp32c3 / 8MB / 自定义分区
+idf.py set-target esp32c3                          # 首次
+idf.py build
+idf.py -p <PORT> flash                             # PORT 如 /dev/cu.usbmodem101
+```
+
+- ai-passport 用**随机可解析地址**，每次复位后地址会变：**必须重新扫描**再连接，
+  不能复用旧的 deviceId。
+- 控制台在 USB Serial/JTAG（`CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y`）；用
+  `idf.py -p <PORT> monitor` 查看（普通 pyserial 直接打开可能读不到）。
+- 可选：用 PC 端 `bleak` 做 oracle（不依赖手机），直接对 `Passport-defc` 跑
+  hello 并打印 `hello_ack`，便于快速自检固件。
+
+---
+
 ## 6. 常见问题（排障）
 
 | 现象 | 原因 / 处理 |
 |---|---|
 | 扫描 0 台 | 设备未在广播（可能停在下载模式）：重新上电或 `esptool -p <PORT> run`；确认设备名为 `Passport-` 前缀 |
 | 连接后立刻回 IDLE / 收不到 hello_ack | 看设备串口是否 `Stack canary ... nimble_host ... Rebooting`。老固件在 `onWrite` 里同步 notify 会栈溢出；`e54a6f5` 起已把 notify 移出 nimble_host。确认烧的是最新固件 |
-| 写入报 `2900099 / 超时` | 单次 ATT 写受限：①必须协商 MTU≥64（App 已请求 247）；②固件 RX 特征值单次最多 20 字节，App 按 20 字节分片写（`WRITE_NO_RESPONSE`），设备侧 `LinkFramer` 按换行重组 |
+| 写入报 `2900099 / 超时` | 单次 ATT 写受限：①必须协商 MTU≥64（App 已请求 247）；②固件 RX 特征值单次最多 20 字节，App 按 20 字节分片写（带响应 `WRITE`），设备侧 `LinkFramer` 按换行重组 |
+| 写入报 `Please call the interface only after the previous callback has been completed` | 多帧并发写（如同一 tick 的 ping 与 pong）重叠。App 已用 Promise 链**串行化**所有 `writeCharacteristicValue`；若自研端也出现，需同样串行化 |
 | `发现 0 个服务` | 服务发现早于 MTU 完成；正确时序是 `BLEMtuChange` 事件后再 `getServices`（App 已实现，含 1.5s 兜底） |
+| ai-passport：能连、能订阅，但设备**零响应**（无 hello_ack/err） | ESP-IDF 端点三处传输缺陷，`eb71605` 已修：①`ble_gap_adv_start` 的第 5 参（GAP 回调）传了 `NULL` → 收不到连接事件、`conn_handle` 恒为 NONE、notify 全丢弃；②在 GATT 写回调里同步 notify 会断连 → 改独立 tx 任务；③出站帧漏了结尾 `\n` → 对端分帧器拼不出整帧 |
 | 真机运行报 `screen is locked` | 解锁手机、保持亮屏；开发者模式不支持自动解锁 |
 | 上传固件连不上 | 手动进下载模式；或确认串口没被其他程序（串口监视器/Python）占用 |
 
