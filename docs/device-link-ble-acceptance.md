@@ -149,8 +149,9 @@ idf.py -p <PORT> flash                             # PORT 如 /dev/cu.usbmodem10
   不能复用旧的 deviceId。
 - 控制台在 USB Serial/JTAG（`CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y`）；用
   `idf.py -p <PORT> monitor` 查看（普通 pyserial 直接打开可能读不到）。
-- 可选：用 PC 端 `bleak` 做 oracle（不依赖手机），直接对 `Passport-defc` 跑
-  hello 并打印 `hello_ack`，便于快速自检固件。
+- 可选：用 PC 端 `bleak` 做 oracle（不依赖手机），直接跑 hello 并打印 `hello_ack`
+  自检固件。脚本已收录：`ai-passport-pilot/tools/ble_hello_oracle.py`
+  （`pip install bleak`，然后 `python tools/ble_hello_oracle.py --name Passport-defc`）。
 
 ---
 
