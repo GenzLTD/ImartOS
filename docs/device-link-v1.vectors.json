@@ -26,6 +26,10 @@
     {
       "id": "ping",
       "raw": "{\"v\":1,\"t\":\"ping\",\"m\":\"00000001\",\"d\":{}}\n"
+    },
+    {
+      "id": "challenge_bind",
+      "raw": "{\"v\":1,\"t\":\"challenge\",\"m\":\"1a2b3c4d\",\"d\":{\"nonce\":\"00112233445566778899aabbccddeeff\",\"ctx\":\"bind\"}}\n"
     }
   ],
   "reassembly_cases": [
@@ -102,5 +106,29 @@
     "device_persisted_keys": ["short_id", "entry_url", "fw"],
     "ntag_allows": ["entry_url", "short_id"],
     "ntag_forbids": ["token", "resume", "school", "major", "gender", "grade", "portrait"]
+  },
+  "identity_vectors": {
+    "note": "设备凭证（ADR 0017 D3）：ECDSA P-256 + SHA-256，DER 签名，RFC6979 确定性 k。使用 RFC 6979 A.2.5 的 P-256 测试私钥，签名跨实现可复现。该私钥仅用于测试，非机密。",
+    "algo": "ecdsa-p256-sha256",
+    "privkey_test_hex": "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721",
+    "pubkey_uncompressed_hex": "0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299",
+    "digest_rule": "sha256(preimage) ; preimage = ASCII 'dlink-auth-v1\\n' + nonce_hex_lower + '\\n' + ctx",
+    "sign_rule": "sig = ECDSA-P256-SHA256(digest)，DER 编码，RFC6979 确定性 k",
+    "cases": [
+      {
+        "id": "rfc6979_sample",
+        "preimage_ascii": "sample",
+        "digest_hex": "af2bdbe1aa9b6ec1e2ade1d694f41fc71a831d0268e9891562113d8a62add1bf",
+        "expected_der_hex": "3046022100efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716022100f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8"
+      },
+      {
+        "id": "protocol_bind",
+        "nonce_hex": "00112233445566778899aabbccddeeff",
+        "ctx": "bind",
+        "preimage_ascii": "dlink-auth-v1\n00112233445566778899aabbccddeeff\nbind",
+        "digest_hex": "6aa335cb681f0b847b4ddcc504fce864e0031edfb8378d34a0e4ce696a19b656",
+        "expected_der_hex": "3045022100b56d9ace7efe8cd140a2145b573f86fc250c4b651dc491019ee130af034cbe290220528fc58dcad25a0737c0c7595346746671affaa76fecea62719ac0972717fb73"
+      }
+    ]
   }
 }
