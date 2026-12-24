@@ -197,6 +197,8 @@ App 内流程：
 
 生产 TLS 形态注意：覆盖值必须显式带 `https://`，例如 `https://api.yedall.com:8101`；仅填域名默认走 `http://`。
 
+生产出包时不要依赖运行时覆盖：把 `entry/src/main/ets/platform-adapter/GatewayProfile.ets` 的 `USE_LOCAL_HOSTS` 置为 `false`，`CLOUD_HOSTS` 已配置为 `https://api.yedall.com:8101/8102/8103`；发布前用 `devecocli build` 确认编译通过。
+
 ## 9. 验收输出样例（可粘贴进验收记录）
 
 ```text

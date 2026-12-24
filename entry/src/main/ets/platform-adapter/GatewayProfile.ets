@@ -44,11 +44,11 @@ export const LOCAL_PORTS: ServicePorts = {
   ai: 8103
 };
 
-/** 云端基址（USE_LOCAL_HOSTS = false 时恒用） */
+/** 云端基址（USE_LOCAL_HOSTS = false 时恒用）；方案 A 三 TLS 端口 */
 export const CLOUD_HOSTS: ServiceHosts = {
-  auth: 'https://api.yedall.com',
-  device: 'https://api.yedall.com',
-  ai: 'https://api.yedall.com'
+  auth: 'https://api.yedall.com:8101',
+  device: 'https://api.yedall.com:8102',
+  ai: 'https://api.yedall.com:8103'
 };
 
 /** 拷贝一份，避免调用方拿到共享常量后原地修改 */
