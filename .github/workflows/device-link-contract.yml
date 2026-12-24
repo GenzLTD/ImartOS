@@ -18,6 +18,7 @@ on:
     paths:
       - "docs/device-link-v1.md"
       - "docs/device-link-v1.vectors.json"
+      - "docs/device-link-device-auth.md"
       - "tools/check_device_link_contract.py"
       - "entry/src/main/ets/device-link/**"
       - ".github/workflows/device-link-contract.yml"
@@ -26,6 +27,7 @@ on:
     paths:
       - "docs/device-link-v1.md"
       - "docs/device-link-v1.vectors.json"
+      - "docs/device-link-device-auth.md"
       - "tools/check_device_link_contract.py"
       - "entry/src/main/ets/device-link/**"
       - ".github/workflows/device-link-contract.yml"
