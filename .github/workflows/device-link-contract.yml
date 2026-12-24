@@ -1,0 +1,117 @@
+name: device-link contract
+
+# 跨仓契约对拍门禁 —— GenzLTD/docs ADR 0015 D5。
+# 真源：docs/device-link-v1.md；权威测试向量：docs/device-link-v1.vectors.json。
+# 检查器：tools/check_device_link_contract.py --require-all（任一消费仓缺席 = 失败，不允许 skip）。
+#
+# 消费仓的 ref 有意跟随各自默认分支：对拍的是「今天的消费仓」，任一仓漂移即红。
+#   ai-passport-pilot   默认分支 master
+#   m5stack-cores3-lite 默认分支 main
+#   PlanetX-harmony     默认分支 main
+#
+# 跨仓只读凭据：仓库 secret `CONTRACT_READ_TOKEN`
+#   fine-grained PAT，仅 contents:read（ai-passport-pilot / m5stack-cores3-lite / PlanetX-harmony）。
+#   按 ADR 0013 密钥维：不得使用个人全域 PAT。未配置时 cross-repo job 显式失败（门禁必须能红）。
+
+on:
+  pull_request:
+    paths:
+      - "docs/device-link-v1.md"
+      - "docs/device-link-v1.vectors.json"
+      - "tools/check_device_link_contract.py"
+      - "entry/src/main/ets/device-link/**"
+      - ".github/workflows/device-link-contract.yml"
+  push:
+    branches: [main]
+    paths:
+      - "docs/device-link-v1.md"
+      - "docs/device-link-v1.vectors.json"
+      - "tools/check_device_link_contract.py"
+      - "entry/src/main/ets/device-link/**"
+      - ".github/workflows/device-link-contract.yml"
+  schedule:
+    # 每日漂移巡检：消费仓变更当天未必有人动 ImartOS
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+jobs:
+  self:
+    name: ImartOS self-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Check ImartOS constants (source of truth)
+        run: python3 tools/check_device_link_contract.py --repo imartos=.
+
+  cross-repo:
+    name: Cross-repo contract (--require-all)
+    runs-on: ubuntu-latest
+    env:
+      CONTRACT_READ_TOKEN: ${{ secrets.CONTRACT_READ_TOKEN }}
+    steps:
+      - name: Checkout ImartOS (source of truth)
+        uses: actions/checkout@v4
+
+      - name: Require CONTRACT_READ_TOKEN
+        if: env.CONTRACT_READ_TOKEN == ''
+        run: |
+          echo "::error::CONTRACT_READ_TOKEN is not configured — ADR 0015 D5/OQ1."
+          echo "Add a fine-grained read-only PAT (contents:read on ai-passport-pilot, m5stack-cores3-lite, PlanetX-harmony) as repository secret CONTRACT_READ_TOKEN."
+          exit 1
+
+      - name: Checkout ai-passport-pilot (consumer)
+        if: env.CONTRACT_READ_TOKEN != ''
+        uses: actions/checkout@v4
+        with:
+          repository: GenzLTD/ai-passport-pilot
+          ref: master
+          path: .contract/ai-passport-pilot
+          token: ${{ env.CONTRACT_READ_TOKEN }}
+          persist-credentials: false
+
+      - name: Checkout m5stack-cores3-lite (consumer)
+        if: env.CONTRACT_READ_TOKEN != ''
+        uses: actions/checkout@v4
+        with:
+          repository: GenzLTD/m5stack-cores3-lite
+          ref: main
+          path: .contract/m5stack-cores3-lite
+          token: ${{ env.CONTRACT_READ_TOKEN }}
+          persist-credentials: false
+
+      - name: Checkout PlanetX-harmony (consumer)
+        if: env.CONTRACT_READ_TOKEN != ''
+        uses: actions/checkout@v4
+        with:
+          repository: GenzLTD/PlanetX-harmony
+          ref: main
+          path: .contract/PlanetX-harmony
+          token: ${{ env.CONTRACT_READ_TOKEN }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run cross-repo contract check (--require-all)
+        if: env.CONTRACT_READ_TOKEN != ''
+        run: |
+          set -o pipefail
+          python3 tools/check_device_link_contract.py --require-all \
+            --repo imartos=. \
+            --repo ai-passport=.contract/ai-passport-pilot \
+            --repo m5=.contract/m5stack-cores3-lite \
+            --repo planetx=.contract/PlanetX-harmony | tee contract.log
+
+      - name: Upload contract log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: device-link-contract-log
+          path: contract.log
+          if-no-files-found: ignore

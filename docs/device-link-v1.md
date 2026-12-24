@@ -3,6 +3,7 @@
 > 版本：v1.1 · 2026-12-22 · 状态：已实现（真机握手/下发验收通过）
 > 唯一真源：本文件位于 `ImartOS/docs/device-link-v1.md`，其它仓以**原样拷贝**方式引用，不各自改写。
 > 真机验收步骤：见 `ImartOS/docs/device-link-ble-acceptance.md`。
+> CI 对拍门禁：`.github/workflows/device-link-contract.yml` 以 `tools/check_device_link_contract.py --require-all` 对拍 ImartOS 与三个消费仓（`ai-passport-pilot` / `m5stack-cores3-lite` / `PlanetX-harmony`），任一仓缺席或常量漂移即红（`GenzLTD/docs` ADR 0015 D5）。
 
 ## 0. 为什么需要它
 
@@ -205,7 +206,7 @@ BLE 单次 write 长度受 MTU 限制，**不能假设一条 JSON 一次写完**
 
 ## 6. 测试向量（三仓共用）
 
-机器可读版本见同目录 `device-link-v1.vectors.json`。必须覆盖：
+机器可读版本见同目录 `device-link-v1.vectors.json`。**该文件是本协议唯一的权威测试向量**：其它仓逐字节拷贝（`ai-passport-pilot/tests/vectors/device-link-v1.vectors.json`），CI 以 sha256 比对；新增用例先改这里再改实现（`GenzLTD/docs` ADR 0015 D3）。必须覆盖：
 
 1. **单帧完整**：一次 write 送完整 `hello` + `\n`
 2. **20 字节碎片**：同一帧切成 20 字节连续写入，重组结果与案例 1 完全一致
