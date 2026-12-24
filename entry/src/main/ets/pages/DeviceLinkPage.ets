@@ -193,7 +193,11 @@ struct DeviceLinkPage {
     if (error instanceof Error) {
       return error.message;
     }
-    return String(error);
+    try {
+      return JSON.stringify(error);
+    } catch (stringifyError) {
+      return String(error);
+    }
   }
 
   private static stamp(): string {
