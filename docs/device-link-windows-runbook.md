@@ -242,3 +242,21 @@ identity_app: tick valid=0 visible=0    # 120s 后恢复身份页
 - `.env.prod`、`test_token.txt`、本机 LAN IP、手机序列号、账号密码一律不提交。
 - 固件提交前确认 `pio run -e m5stack-sticks3` 与契约检查均通过。
 - 生产配置改动请走评审，不要把本手册里的 HTTP/3001 覆盖值带进发布包。
+
+## 12. 一键验收（推荐）
+
+非 UI 部分可以用脚本一次跑完：
+
+```powershell
+cd D:\ImartOS
+powershell -ExecutionPolicy Bypass -File tools\windows-acceptance.ps1 `
+  -ComPort COM4 -ResetChip s3 -ReportPath acceptance.md
+```
+
+检查项：三服务 `/health`、`/v1/device-link/result` 契约、跨仓 97 项、设备心跳。
+期望结尾：`ALL CHECKS PASSED`，并生成 `acceptance.md`。
+BLE 连接与屏幕显示仍需人工完成，脚本只覆盖可机器判定的部分。
+
+辅助脚本：
+- `tools/esp_port_reset.py`：S3/C3 复位脉冲
+- `tools/read_serial_heartbeat.py`：读取串口心跳（避免 .NET 串口句柄在板子重枚举时失效）
