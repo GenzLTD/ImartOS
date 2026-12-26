@@ -116,70 +116,89 @@ struct DeviceLinkPage {
         return;
       }
       const hosts: ServiceHosts = await GatewayConfig.resolveHosts(ctx);
-      const url: string = `${hosts.device}/v1/device-link/result?kind=${RESULT_KIND}` +
-        `&short_id=${encodeURIComponent(peer.shortId)}`;
-      this.link.onLogLine(`GET ${url}`);
-
-      const request: http.HttpRequest = http.createHttp();
-      const options: http.HttpRequestOptions = {
-        method: http.RequestMethod.GET,
-        connectTimeout: RESULT_TIMEOUT_MS,
-        readTimeout: RESULT_TIMEOUT_MS,
-        expectDataType: http.HttpDataType.STRING
-      };
-      try {
-        const response: http.HttpResponse = await request.request(url, options);
-        const status: number = response.responseCode;
-        if (status < 200 || status >= 300) {
-          this.summary = `后端返回 ${status}，未下发`;
+      const encodedId: string = encodeURIComponent(peer.shortId);
+      const urls: string[] = [
+        `${hosts.device}/v1/jobfair/passport/view?short_id=${encodedId}`,
+        `${hosts.device}/v1/device-link/result?kind=${RESULT_KIND}&short_id=${encodedId}`
+      ];
+      const cloudHost: string = 'https://api.szbolent.com';
+      const cloudView: string = `${cloudHost}/v1/jobfair/passport/view?short_id=${encodedId}`;
+      const cloudLegacy: string =
+        `${cloudHost}/v1/device-link/result?kind=${RESULT_KIND}&short_id=${encodedId}`;
+      if (hosts.device !== cloudHost) {
+        urls.push(cloudView);
+        urls.push(cloudLegacy);
+      }
+      let delivered: boolean = false;
+      let lastStatus: number = 0;
+      for (let u = 0; u < urls.length && !delivered; u++) {
+        const url: string = urls[u];
+        this.link.onLogLine(`GET ${url}`);
+        const request: http.HttpRequest = http.createHttp();
+        const options: http.HttpRequestOptions = {
+          method: http.RequestMethod.GET,
+          connectTimeout: RESULT_TIMEOUT_MS,
+          readTimeout: RESULT_TIMEOUT_MS,
+          expectDataType: http.HttpDataType.STRING
+        };
+        try {
+          const response: http.HttpResponse = await request.request(url, options);
+          const status: number = response.responseCode;
+          lastStatus = status;
           this.link.onLogLine(`GET -> ${status}`);
-          return;
-        }
-        const text: string = typeof response.result === 'string' ? response.result : '';
-        const raw: BackendResultPayload = JSON.parse(text) as BackendResultPayload;
-        if (typeof raw.kind !== 'string' || typeof raw.status !== 'string' ||
-          typeof raw.headline !== 'string' || !Array.isArray(raw.lines) ||
-          typeof raw.ttl_s !== 'number') {
-          this.summary = '后端载荷字段类型不合法';
-          return;
-        }
-        const lines: string[] = [];
-        for (let i = 0; i < raw.lines.length; i++) {
-          const line: string = raw.lines[i];
-          if (typeof line !== 'string') {
-            this.summary = '后端载荷 lines 含非字符串';
+          if (status < 200 || status >= 300) {
+            continue;
+          }
+          const text: string = typeof response.result === 'string' ? response.result : '';
+          const raw: BackendResultPayload = JSON.parse(text) as BackendResultPayload;
+          if (typeof raw.kind !== 'string' || typeof raw.status !== 'string' ||
+            typeof raw.headline !== 'string' || !Array.isArray(raw.lines) ||
+            typeof raw.ttl_s !== 'number') {
+            this.summary = '后端载荷字段类型不合法';
             return;
           }
-          lines.push(line);
+          const lines: string[] = [];
+          for (let i = 0; i < raw.lines.length; i++) {
+            const line: string = raw.lines[i];
+            if (typeof line !== 'string') {
+              this.summary = '后端载荷 lines 含非字符串';
+              return;
+            }
+            lines.push(line);
+          }
+          const payload: ShowResultData = {
+            kind: raw.kind,
+            status: raw.status,
+            headline: raw.headline,
+            lines: lines,
+            ttl_s: raw.ttl_s
+          };
+          const reason: string = validateResult(payload);
+          if (reason !== '') {
+            this.summary = `后端载荷不合规：${reason}`;
+            return;
+          }
+          this.link.onLogLine(`GET 200 ${payload.kind} / ${payload.headline} / ttl=${payload.ttl_s}`);
+          const err: string = this.link.sendResultText(
+            payload.kind,
+            payload.status,
+            payload.headline,
+            payload.lines,
+            payload.ttl_s
+          );
+          this.linkState = this.link.getSession().getState();
+          if (err !== '') {
+            this.summary = `下发被拒绝：${err}`;
+          } else {
+            this.summary = `已下发 ${payload.kind}（后端 ${status}）`;
+            delivered = true;
+          }
+        } finally {
+          request.destroy();
         }
-        const payload: ShowResultData = {
-          kind: raw.kind,
-          status: raw.status,
-          headline: raw.headline,
-          lines: lines,
-          ttl_s: raw.ttl_s
-        };
-        const reason: string = validateResult(payload);
-        if (reason !== '') {
-          this.summary = `后端载荷不合规：${reason}`;
-          return;
-        }
-        this.link.onLogLine(`GET 200 ${payload.kind} / ${payload.headline} / ttl=${payload.ttl_s}`);
-        const err: string = this.link.sendResultText(
-          payload.kind,
-          payload.status,
-          payload.headline,
-          payload.lines,
-          payload.ttl_s
-        );
-        this.linkState = this.link.getSession().getState();
-        if (err !== '') {
-          this.summary = `下发被拒绝：${err}`;
-        } else {
-          this.summary = `已下发 ${payload.kind}（后端 ${status}）`;
-        }
-      } finally {
-        request.destroy();
+      }
+      if (!delivered && this.summary.indexOf('后端载荷') !== 0) {
+        this.summary = `后端返回 ${lastStatus}，未下发`;
       }
     } catch (error) {
       this.summary = `取结果失败：${DeviceLinkPage.errorText(error)}`;
