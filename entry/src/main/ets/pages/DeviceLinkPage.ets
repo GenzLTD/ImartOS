@@ -193,11 +193,14 @@ struct DeviceLinkPage {
             this.summary = `已下发 ${payload.kind}（后端 ${status}）`;
             delivered = true;
           }
+        } catch (error) {
+          this.link.onLogLine(`GET failed: ${DeviceLinkPage.errorText(error)}`);
+          this.summary = `取结果失败：${DeviceLinkPage.errorText(error)}`;
         } finally {
           request.destroy();
         }
       }
-      if (!delivered && this.summary.indexOf('后端载荷') !== 0) {
+      if (!delivered && lastStatus > 0 && this.summary.indexOf('后端载荷') !== 0) {
         this.summary = `后端返回 ${lastStatus}，未下发`;
       }
     } catch (error) {
