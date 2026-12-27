@@ -15,13 +15,21 @@ name: device-link contract
 
 on:
   pull_request:
-    paths:
-      - "docs/device-link-v1.md"
-      - "docs/device-link-v1.vectors.json"
-      - "docs/device-link-device-auth.md"
-      - "tools/check_device_link_contract.py"
-      - "entry/src/main/ets/device-link/**"
-      - ".github/workflows/device-link-contract.yml"
+    # 刻意不加 paths 过滤。
+    #
+    # 跨仓门禁对拍的是「今天的消费仓」（ai-passport-pilot / m5stack-cores3-lite /
+    # PlanetX-harmony 各自的默认分支），与本 PR 改了哪些文件无关 —— 任一消费仓
+    # 漂移即红。原先的 paths 过滤只列了 entry/src/main/ets/device-link/**，
+    # 于是改 pages/ 或 platform-adapter/ 的 PR（例如 PR #3 改
+    # entry/src/main/ets/pages/DeviceLinkPage.ets）根本不产生 check run，
+    # 门禁事实上被绕过。
+    #
+    # 过滤条件与「门禁必须能红」直接矛盾：若日后把本门禁列为 ruleset 必过项，
+    # 一个不产生 check run 的 PR 会永久 BLOCKED。去掉过滤，check 必定上报。
+    # 代价：每个 PR 多跑一次四仓对拍（约 2-3 分钟）。
+    #
+    # push 保留 paths 过滤：PR 运行已充当合并闸门，push 侧只是二次确认，
+    # 另有每日 02:17 的 schedule 巡检兜住消费仓漂移。
   push:
     branches: [main]
     paths:
