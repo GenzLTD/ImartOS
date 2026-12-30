@@ -6,9 +6,9 @@ a route definition at a specific line, a file that must exist, a file that
 must NOT exist, or a git ref that must exist. The script exits non-zero when
 any assertion drifts, so the document cannot silently rot again.
 
-LOCAL TOOL, NOT A CI GATE. It reads sibling checkouts at fixed absolute paths
-(the D:/GenzLTDbackup backup disk), so it only runs on a machine that has that
-layout. The cross-repo contract gate that CI does run is
+LOCAL TOOL, NOT A CI GATE. It reads sibling checkouts under the backup disk's
+GenzLTDbackup root, so it only runs on a machine that has that layout. The
+cross-repo contract gate that CI does run is
 tools/check_device_link_contract.py; this one guards the prose of the
 boundary registry, which CI cannot check without the sibling repositories.
 
@@ -22,17 +22,44 @@ import re
 import subprocess
 import sys
 
-DOC = pathlib.Path(r"D:/GenzLTD/ImartOS/docs/device-domain-scenario-boundary.md")
-IMARTOS_ROOT = pathlib.Path(r"D:/GenzLTD/ImartOS")
-LOOMA = pathlib.Path(r"D:/GenzLTDbackup/looma-zervi/backend/src")
-ZERVI = pathlib.Path(r"D:/GenzLTDbackup/zervi-rust/api-gateway")
+# --- 备份盘盘符会漂移（2026-12-31 实测）----------------------------------------
+# 同一块 232 GB 的 exFAT USB 备份盘，Windows 先分配 D:、重插后又分配 E:；
+# 固定绝对路径的断言一旦盘符变了就整片 skip，看起来像「断言全绿」实则全没跑。
+# 改为「候选列表里取第一个真实存在的」，两种盘符布局都能跑；
+# 全都不存在时退回第一个候选，保留原有的报错文案。
+BACKUP_CANDIDATES = [
+    pathlib.Path(r"D:/servbay-win-kit/GenzLTDbackup"),
+    pathlib.Path(r"D:/GenzLTDbackup"),
+    pathlib.Path(r"E:/servbay-win-kit/GenzLTDbackup"),
+    pathlib.Path(r"E:/GenzLTDbackup"),
+]
+WORK_CANDIDATES = [
+    pathlib.Path(r"D:/GenzLTD"),
+    pathlib.Path(r"E:/GenzLTD"),
+]
+
+
+def _first_existing(candidates: list[pathlib.Path]) -> pathlib.Path:
+    for c in candidates:
+        if c.is_dir():
+            return c
+    return candidates[0]
+
+
+BACKUP = _first_existing(BACKUP_CANDIDATES)
+WORK = _first_existing(WORK_CANDIDATES)
+# ImartOS 可能在日常 clone 区，也可能在备份根目录下的同名 clone（E 盘布局）。
+IMARTOS_ROOT = _first_existing([WORK / "ImartOS", BACKUP / "ImartOS"])
+DOC = IMARTOS_ROOT / "docs/device-domain-scenario-boundary.md"
+LOOMA = BACKUP / "looma-zervi/backend/src"
+ZERVI = BACKUP / "zervi-rust/api-gateway"
 JOBFAIR = LOOMA / "api/routes/jobfair_event_routes.py"
 LANDING = LOOMA / "api/routes/jobfair_landing_routes.py"
 APP = LOOMA / "app.py"
 MAIN_RS = ZERVI / "src/main.rs"
-AI = pathlib.Path(r"D:/GenzLTDbackup/ai-passport-pilot")
-M5 = pathlib.Path(r"D:/GenzLTDbackup/m5stack-cores3-lite")
-PLANETX = pathlib.Path(r"D:/GenzLTDbackup/PlanetX-harmony")
+AI = BACKUP / "ai-passport-pilot"
+M5 = BACKUP / "m5stack-cores3-lite"
+PLANETX = BACKUP / "PlanetX-harmony"
 
 results: list[tuple[bool, str, str]] = []
 
@@ -96,7 +123,7 @@ if contract.is_file():
     check("契约状态为 implemented_deployed", '"implemented_deployed"' in ctext)
     check("契约 owner 标注 looma-zervi", '"owner": "looma-zervi"' in ctext)
 check("looma-zervi/contracts/ 下没有 jobfair-checkin-v1.json（避免第二真源）",
-      not (pathlib.Path(r"D:/GenzLTDbackup/looma-zervi/contracts/jobfair-checkin-v1.json")).exists())
+      not (BACKUP / "looma-zervi/contracts/jobfair-checkin-v1.json").exists())
 
 # --- §11 zervi-rust ---
 check("zervi-rust 无显式 /v1/device-link/* 路由（doc 断言 device-link 零命中）",
@@ -122,7 +149,6 @@ check("m5stack 没有向量副本（故门禁不计其 vectors check）",
 
 # --- §11 固件分支：仍存在且领先 ---
 for repo, branch, expect_ahead in [
-    (AI, "feat/badge-short-id-provisioning", "1"),
     (M5, "feat/softap-provisioning", "1"),
 ]:
     ref = f"origin/{branch}"
@@ -134,6 +160,20 @@ for repo, branch, expect_ahead in [
              f"origin/{'master' if repo == AI else 'main'}..{ref}"],
             capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
         check(f"{repo.name}: {branch} 领先 {expect_ahead} 提交", ahead == expect_ahead, f"ahead={ahead}")
+
+# --- 2026-12-31：ai-passport 的 feat/badge-short-id-provisioning 远端分支已被删除 ---
+# 短号 provisioning 的能力已并入 master（main/identity_app.c 的 short_id / entry_url 校验，
+# 正是 §2.7 引用的 339-344 行）。「分支还在」这条断言已过时，改为断言「能力在 master 上」。
+_ai_master = git_ok(AI, "rev-parse", "--verify", "origin/master")
+_identity_app = AI / "main/identity_app.c"
+check("ai-passport-pilot: 短号 provisioning 能力已在 master（feature 分支已删）",
+      _ai_master
+      and _identity_app.is_file()
+      and "passport_card_short_id_valid(s_short_id)" in
+      _identity_app.read_text(encoding="utf-8", errors="replace"))
+check("ai-passport-pilot: feat/badge-short-id-provisioning 分支确已从远端删除（记录现状）",
+      not git_ok(AI, "rev-parse", "--verify",
+                 "origin/feat/badge-short-id-provisioning"))
 
 # --- 文档内不得残留已证伪的断言 ---
 for bad in [
@@ -437,9 +477,67 @@ if REGISTRY.exists():
           and "base http://106.52.73.17" in reg
           and "41ms 建连" in reg
           and "0 降级" in reg)
+    # --- 2026-12-31：第三块牌实机接入 + 候选队列化实战闭环（§2.9）---
+    check("登记册记录第三块牌实机接入的四层证据（USB/BLE/hub/牌侧串口）",
+          "Passport-C9M4" in reg
+          and "20:25:65:03:48:86" in reg
+          and "BP02C9M4" in reg
+          and "peers=3/3" in reg
+          and "entry card fields invalid" in reg)
+    check("登记册修正了「第三块牌接不进来」的归因（根因是物理上电，不是 hub 逻辑）",
+          "根因是物理上电/USB 枚举时机，不是 hub 逻辑" in reg
+          and "不解释这次" in reg
+          and "05:13 更正" in reg)
+    check("登记册记录 180 秒三卡联合验证的 keepalive 数据（第三块牌 ping 18 / pong 18）",
+          "180 秒三卡联合验证" in reg
+          and "牌侧主动断链 `session requested disconnect` = 0" in reg)
+    check("登记册记录候选队列化改造在真实掉线里自动救回牌的闭环",
+          "reason=520" in reg
+          and "Connection Timeout" in reg
+          and "scan candidate name=Passport-DEFC" in reg
+          and "claim target addr=98:c3:77:f4:3d:da" in reg
+          and "bound peer=defc" in reg)
+    check("登记册记录「插上却枚举不出来」的成因是 USB 总线瞬时复位",
+          "04:19:22" in reg
+          and "LastArrivalDate" in reg
+          and "USB 总线上发生过一次瞬时断电/复位" in reg)
+    check("登记册记录 COM3 幽灵实例的判别方法（看 LastRemovalDate 而非枚举输出）",
+          "2026-12-27 23:22:15" in reg
+          and "CM_PROB_PHANTOM" in reg)
+    check("登记册澄清 106 上三张牌没有入场记录是真实业务应答而非降级",
+          "status=empty" in reg
+          and "headline=未找到入场记录" in reg
+          and "零降级标记" in reg)
+    check("登记册记录 docs 仓行尾假 diff 的根因与「只能在源仓根治」的结论",
+          "72150" in reg
+          and "797 insertions" in reg
+          and "core.autocrlf=true" in reg
+          and "eol=lf" in reg
+          and "只能在源仓提交一次" in reg)
+    check("登记册记录备份盘盘符漂移与断言脚本的盘符无关改造",
+          "候选列表里取第一个真实存在的" in reg
+          and "D:/GenzLTDbackup" in reg
+          and "E:/servbay-win-kit/GenzLTDbackup" in reg)
+    check("登记册记录向量副本行尾假红（sha256 门禁在 Windows 本地必红）与只钉向量目录的修法",
+          "85f946cc7ec6" in reg
+          and "88496b6f04a0" in reg
+          and "tests/vectors/*.json text eol=lf" in reg
+          and "CI 不受影响" in reg
+          and "ubuntu-latest" in reg)
+    # 断言脚本自身：备份盘路径只能出现在候选列表里，不能有单点硬编码。
+    # 注意用正则而不是字面量做检查 —— 字面量会被这条断言自己匹配到（自指陷阱）。
+    _self_txt = pathlib.Path(__file__).read_text(encoding="utf-8", errors="replace")
+    _d_paths = re.findall(r'pathlib\.Path\(r"D:/[^"]+"\)', _self_txt)
+    _e_paths = re.findall(r'pathlib\.Path\(r"E:/[^"]+"\)', _self_txt)
+    check("证据断言脚本已改为盘符无关（备份盘路径只出现在候选列表里）",
+          "BACKUP_CANDIDATES" in _self_txt
+          and "_first_existing" in _self_txt
+          and len(_d_paths) == 3
+          and len(_e_paths) == 3,
+          f"D 盘字面量 {len(_d_paths)} 处、E 盘字面量 {len(_e_paths)} 处")
 
     # 站点文件纳管：looma-zervi/scripts/nginx/ 下应有 >= 4 个 .conf
-    nginx_sites = pathlib.Path(r"D:/GenzLTDbackup/looma-zervi/scripts/nginx")
+    nginx_sites = BACKUP / "looma-zervi/scripts/nginx"
     site_files = sorted(nginx_sites.glob("*.conf")) if nginx_sites.is_dir() else []
     check("looma-zervi 已把站点文件纳入 scripts/nginx/ 纳管",
           len(site_files) >= 4, f"实得 {len(site_files)} 个 .conf")
@@ -459,7 +557,7 @@ if REGISTRY.exists():
             check(f"{site.name} 精确封堵了 /v1/endpoints",
                   "location = /v1/endpoints" in stxt and "deny all;" in stxt)
 
-    deploy_sh = pathlib.Path(r"D:/GenzLTDbackup/looma-zervi/scripts/deploy-looma-106.sh")
+    deploy_sh = BACKUP / "looma-zervi/scripts/deploy-looma-106.sh"
     if deploy_sh.is_file():
         dtxt = deploy_sh.read_text(encoding="utf-8", errors="replace")
         check("deploy 脚本按目录遍历安装站点文件",
@@ -467,7 +565,7 @@ if REGISTRY.exists():
         check("deploy 脚本对站点文件数有硬校验",
               "site_count" in dtxt and "-ge 4" in dtxt)
 
-    ga = pathlib.Path(r"D:/GenzLTDbackup/looma-zervi/.gitattributes")
+    ga = BACKUP / "looma-zervi/.gitattributes"
     if ga.is_file():
         check("looma-zervi .gitattributes 覆盖 *.conf 的 LF 归一",
               "*.conf text eol=lf" in ga.read_text(encoding="utf-8", errors="replace"))

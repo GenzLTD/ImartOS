@@ -477,6 +477,13 @@ TX 缓冲忙，pong 被挤掉；**hub 侧没有 missed-pong 看门狗**，所以
 > 所以「扫不到」≠「没连上」，但**从未见过第三块牌的任何广播**。
 > 判定为牌侧 `identity_app.c:339-344` 的身份门槛没通过 ⇒ BLE 压根没启动。
 > 要坐实需把那块牌插上本机 USB（当前只有 COM4=hub / COM5=A7K2 / COM6=DEFC）。
+>
+> ⚠️ **2026-12-31 05:13 更正（见 §2.9）**：上面这段判定在 05:13 被实测推翻 ——
+> 那块牌上电后**确实在广播**（`Passport-C9M4` @ `20:25:65:03:48:86`）、
+> **确实被 hub 认领**（`peers=3/3`、`bound peer=BP02C9M4`），
+> 且**牌侧没有任何身份门槛问题**（COM3 日志无 `entry card fields invalid`）。
+> 真正的原因是**它当时没上电**（2026-12-30 的现场只有 COM4/COM5/COM6 三块牌）。
+> 上面这段保留原文是因为它如实描述了**当时**的观测；结论请以 §2.9 为准。
 
 ### 2.8 ✅ 已修复：取数阻塞 BLE 主循环 + DNS 卡死需人工重启（2026-12-30 22:30–23:00 真机定位）
 
@@ -581,6 +588,152 @@ base http://106.52.73.17
 而接入地址写死域名就完全依赖它。⇒ 真要商用，接入地址应该支持
 「域名 + 兜底 IP」或「直接写 IP + Host/SNI」，而不是只有域名一条路。
 （§2.4 的方案矩阵里那条「临时走 80 明文」正好是这个坑的先兆。）
+
+### 2.9 ✅ 第三块牌实机接入 + 候选队列化实战闭环（2026-12-31 04:40–05:45 真机复测）
+
+§2.7 末尾那句「第三块牌不在广播，不是 hub 的锅」在 **2026-12-31 05:13 被实测推翻**。
+牌在 05:13 前后上电后，四层证据同时转正：
+
+| 层 | 判定 | 证据 |
+|---|---|---|
+| USB 枚举 | ✅ | COM3 由幽灵实例复活为 `Status=OK`（`USB\VID_303A&PID_1001&MI_00\7&DC2588&0&0000`） |
+| BLE 广播 | ✅ | PC 侧深扫抓到 **`Passport-C9M4` @ `20:25:65:03:48:86`，RSSI=-53，带 passport 服务 UUID** |
+| hub 侧 | ✅ | **`peers=3/3`**；收到 `hello_ack` 后 `bound peer=BP02C9M4` |
+| 牌侧串口 | ✅ | COM3 uptime 仅 ~60s、**无 `entry card fields invalid`**、`link display show: 未找到入场记录` |
+
+**第三块牌身份**：`short_id=BP02C9M4`、固件 `passport-pilot/0fcaac1`、
+BLE MAC `20:25:65:03:48:86`、屏幕 240×320、keys=3、psram=false。
+
+#### 2.9.1 结论修正：根因是物理上电/USB 枚举时机，不是 hub 逻辑
+
+- §2.7 修的两个缺陷（候选单槽覆盖、漏回 pong）**真实存在、确已修复**，但**不解释这次**：
+  牌只要真的上电并在广播，队列化改造就能把它认领进来。
+- §2.7 对牌侧的判定（「`identity_app.c:339-344` 身份门槛没通过 ⇒ BLE 压根没启动」）
+  **同样不成立** —— 2026-12-30 22:00 那一刻它确实没在广播，但原因是**没上电**，
+  不是身份门槛。
+- ⇒ 正确表述：**「第三块牌接不进来」是上电/枚举时机问题；hub 侧那两个缺陷是
+  同期独立发现并已修复的真 bug，但与本次接入失败无因果关系。**
+
+#### 2.9.2 候选队列化改造的实战闭环（180 秒三卡联合验证）
+
+| peer | 牌 | ping | pong | 取数 short_id |
+|---|---|---|---|---|
+| gw:0 | BP01A7K2 | 18 | 18 ✅ | `short_id=BP01A7K2` |
+| gw:1 | defc | 17 | 17 ✅ | `short_id=defc` |
+| gw:2 | **BP02C9M4** | **18** | **18** ✅ | **`short_id=BP02C9M4`** |
+
+- **牌侧主动断链 `session requested disconnect` = 0** ⇒ 40 秒自杀彻底修复，第三块牌同样免疫。
+- DNS 失败 0、取数降级 0、WiFi 自愈 0；结果推送 16 次、牌侧回 `result_ack shown=1` 15 次。
+
+**更硬的证据 —— 队列化在真实故障里自动救回了一张牌**：180 秒内 DEFC 掉线 1 次
+（`NimBLEClient: disconnect; reason=520` = `BLE_HS_HCI_ERR(0x08)` = Connection Timeout），
+hub 随即自动走通全链路：
+
+```
+[gw:1] cleanup: disconnected addr=98:c3:77:f4:3d:da
+[gw:-1] scan candidate name=Passport-DEFC addr=98:c3:77:f4:3d:da
+[gw:-1] claim target addr=98:c3:77:f4:3d:da
+[gw:1] rx hello_ack ... short_id=defc
+[gw:1] bound peer=defc fw=passport-pilot/554d9d9 addr=98:c3:77:f4:3d:da
+```
+
+⇒ 「单槽覆盖 → 候选队列化」改造在真实掉线场景下**自动重连 + 重新绑定成功**，
+这是该改造至今最硬的实战证据（此前只有代码级断言）。
+
+#### 2.9.3 「插上了却枚举不出来」的成因：USB 总线瞬时复位
+
+2026-12-31 **04:19:22**，COM4 / COM5 / COM6 三块板的 `LastArrivalDate` **完全相同**
+⇒ USB 总线上发生过一次瞬时断电/复位；而 hub 固件 uptime 连续（16.1M ms ≈ 4.5 h，≈00:11 启动）
+⇒ **只重置了 USB 外设侧，没有重启芯片**。
+
+⇒ 任何新插到这个 hub 上、没跟上那次复位的设备，都会退化成和 COM3 一样的幽灵实例
+（枚举出又立刻消失）。**排查「插上了却读不到日志」时，优先怀疑供电/接触/复位，而不是固件。**
+
+#### 2.9.4 「枚举到 COM3」可能是系统残留，不是新设备
+
+`COM3` 对应的设备实例 `7&DC2588`：
+
+| 属性 | 值 | 含义 |
+|---|---|---|
+| `LastArrivalDate` | 2026-12-27 12:58:36 | 最后一次出现 |
+| `LastRemovalDate` | **2026-12-27 23:22:15** | 最后一次消失 |
+| 当前 `Status` | `CM_PROB_PHANTOM`（或 `Unknown`） | 幽灵实例，系统保留记录但设备不在 |
+
+⇒ 判别方法：**别看枚举输出，看 `LastArrivalDate` / `LastRemovalDate`**。
+12-31 05:13 之前它一直是幽灵（27 日晚就拔了）；05:13 牌上电后才真正复活。
+
+#### 2.9.5 业务侧：三张牌在 106 上都没有入场记录（非故障）
+
+三张牌的取数请求全部命中后端、HTTP 正常、**零降级标记**，返回的都是
+`status=empty` / `headline=未找到入场记录` ⇒ 这是 106 的**真实业务应答**，
+不是固件降级视图。**要验证真链路必须在 106 侧造入场记录数据**，
+否则牌屏永远只显示「未找到入场记录」。
+
+#### 2.9.6 遗留：docs 仓的「行尾假 diff」（备份盘上同步修不掉）
+
+`docs` 仓在备份盘上长期报 DIRTY，但**工作区 / HEAD blob / index blob 三者字节完全相同**
+（72150 字节、797 行、去空白后逐字节一致）。根因是行尾口径切换的历史遗留：
+
+- 仓级 `core.autocrlf=true`，`.gitattributes` 写的是 `* text=auto eol=lf`；
+- 该文件入库时是 **CRLF 版** blob（`75da071`），git 按 LF 口径 clean 出来的
+  是 `2b1ec67` ⇒ 每个字节都算差异 ⇒ `797 insertions / 797 deletions`；
+- `git checkout --` 修不好（它写出的内容再被 clean 回同一口径，永远对不上）。
+
+⇒ **只能在源仓提交一次「该文件 LF 化」才能根治**；备份盘同步本身修不了。
+在此之前它每次同步都会出现在「需处理」清单里，属已知噪音，**内容无风险**。
+
+#### 2.9.7 备份盘盘符漂移 ⇒ 证据断言脚本改为盘符无关
+
+同一块 232 GB 的 exFAT USB 备份盘，Windows 先分配 `D:`、重插后又分配 `E:`
+（设备实例 `USB\VID_346D&PID_5678` vs `USBSTOR\DISK&VEN_GENERIC&PROD_MASS-STORAGE`，
+是**两块不同的物理盘**，不要混为一谈）。
+`tools/check_boundary_doc_evidence.py` 原来把备份盘路径硬编码成 `D:/GenzLTDbackup/...`
+⇒ **盘符一变就整片 skip**，看起来「断言全绿」实则一条没跑。
+
+已改为「候选列表里取第一个真实存在的」（`D:/servbay-win-kit/GenzLTDbackup`、
+`D:/GenzLTDbackup`、`E:/servbay-win-kit/GenzLTDbackup`、`E:/GenzLTDbackup`），
+两种盘符布局都能跑；全都不存在时退回第一个候选并保留原有报错文案。
+
+#### 2.9.8 向量副本的行尾假红：跨仓门禁在 Windows 本地必然红（2026-12-31 实测）
+
+跨仓门禁 `tools/check_device_link_contract.py` 按 **sha256 比对**消费仓的向量副本与
+ImartOS 权威版（`docs/device-link-v1.vectors.json`）。它读的是**工作区文件**
+（`run_vectors()` → `sha256(repo / rel_path)`），所以**行尾口径直接决定门禁红绿**。
+
+实测：`ai-passport-pilot` 仓**没有 `.gitattributes`**，而用户级 `core.autocrlf=true`
+⇒ Windows checkout 把权威版的 LF 改写成 CRLF：
+
+| 文件 | 字节 | CRLF 数 | sha256 前 12 位 |
+|---|---|---|---|
+| ImartOS 权威版 | 5949 | 0 | `88496b6f04a0` |
+| ai-passport-pilot 副本 | 6083 | 134 | `85f946cc7ec6` |
+
+⇒ `FAIL vectors sha256: 85f946cc7ec6 != 88496b6f04a0`。
+**JSON 语义逐键完全相等**（`contract` / `version` / `frames` / `error_cases` /
+`identity_vectors` / `limits` / `privacy` / `reassembly_cases` / `timing` / `note`
+全部一致），**纯粹是行尾差异**（差 134 字节 = 134 个 LF）。
+
+**影响范围要说清楚**：
+- **CI 不受影响** —— 门禁跑在 `ubuntu-latest` 上，checkout 不做行尾转换 ⇒ 拿到 LF 字节 ⇒ 绿。
+- **本地 Windows 必红** —— 任何 Windows 开发者都无法本地验证跨仓门禁。
+
+**修复**：`ai-passport-pilot` 仓补 `.gitattributes`，把向量副本目录钉成 LF：
+
+```
+tests/vectors/*.json text eol=lf
+```
+
+（只钉向量副本目录，避免把仓里其他 json 的行尾一并改动。）
+补完后**必须先删掉工作区文件再 `git checkout --`** 才会重写 —— git 的 stat 缓存
+会认为「内容没变」而跳过重写（`git checkout-index -f` 同样无效）。
+实测删掉重建后，副本字节变成 5949 / sha256 `88496b6f04a0`，
+**与权威版逐字节一致** ⇒ 本地门禁 `97 checks, 0 failed, 0 repositories skipped`，
+向量回归测试 `3/3 tests passed`。
+
+> ⚠️ 与 §2.9.6 同源：**都是「行尾口径」这一类问题**。一个仓库只要没钉死行尾，
+> 它的文件字节就会随平台漂移 —— 凡是按字节比对的门禁（sha256 / checksum）都会假红。
+> 消费仓（`m5stack-cores3-lite` / `PlanetX-harmony`）将来补向量副本时，
+> 必须同步补 `.gitattributes`，否则同一个坑会再踩一次。
 
 ---
 
