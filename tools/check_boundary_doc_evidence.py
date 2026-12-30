@@ -284,8 +284,8 @@ if REGISTRY.exists():
           "唯一保留机" in reg)
     check("登记册作废了 .com.cn 改指 106 的旧建议",
           "作废" in reg)
-    check("登记册记录线上仅 1 个站点在 Git 纳管",
-          "5 个 enabled" in reg)
+    check("登记册记录线上 5 个 enabled 站点现已全部纳入 Git 纳管",
+          "5 个 enabled" in reg and "现已全部纳入 Git 纳管" in reg)
 
     # C4 真缺口：网关确实没有 device-link 路由
     main_rs_text = (ZERVI / "src/main.rs").read_text(encoding="utf-8")
@@ -314,13 +314,84 @@ if REGISTRY.exists():
     check("登记册声明端点表当前大小", "16790" in reg)
     check("登记册声明端点表历史大小", "5605" in reg)
 
-    # 真实生产拓扑：106 是 EdgeOne 边缘节点而非源站，双机才是生产架构
-    check("登记册声明 106 是 EdgeOne 边缘节点",
-          "TencentEdgeOne" in reg)
+    # 真实生产拓扑：106 就是源站（2026-12-30 复核更正，旧结论「106 是 EdgeOne 边缘节点」已推翻）
+    check("登记册已更正 106 就是源站而非 EdgeOne 边缘节点",
+          "就是源站" in reg and "TencentEdgeOne" in reg)
+    check("登记册不再断言 106 是边缘节点",
+          "**不是源站**" not in reg)
     check("登记册记录双机后端机 IP",
           "1.14.202.161" in reg)
     check("登记册记录门户机 IP",
           "47.115.168.107" in reg)
+
+    # --- 2026-12-30 复核新增：备案拦截维度、站点纳管、M5 接入地址可配置 ---
+    check("登记册记录备案拦截在源站 IP 网络层而非边缘",
+          "网络层" in reg and "webblock 只拦边缘" not in reg)
+    check("登记册记录 80 明文放行 / 443 一律拦截",
+          "80 明文放行" in reg and "443 一律拦截" in reg)
+    check("登记册含 M5 直连 106 的方案矩阵",
+          "M5 直连 106 的方案矩阵" in reg)
+    check("登记册记录 Cloudflare 回源同样被备案拦截打回",
+          "Cloudflare 回源" in reg)
+    check("登记册记录 443 default_server 抢匹配的误判更正",
+          "抢匹配" in reg)
+    check("登记册记录 api/tspace 站点的 /health 已补封",
+          "tspace" in reg and "403" in reg)
+    check("登记册记录 .com.cn 已 NXDOMAIN",
+          "NXDOMAIN" in reg)
+
+    # 站点文件纳管：looma-zervi/scripts/nginx/ 下应有 >= 4 个 .conf
+    nginx_sites = pathlib.Path(r"D:/GenzLTDbackup/looma-zervi/scripts/nginx")
+    site_files = sorted(nginx_sites.glob("*.conf")) if nginx_sites.is_dir() else []
+    check("looma-zervi 已把站点文件纳入 scripts/nginx/ 纳管",
+          len(site_files) >= 4, f"实得 {len(site_files)} 个 .conf")
+    for site in site_files:
+        stxt = site.read_text(encoding="utf-8", errors="replace")
+        health_blocks = re.findall(r"location = /health \{(.*?)\n    \}", stxt, re.S)
+        if health_blocks:
+            check(f"{site.name} 的 /health 已限制为回环可读",
+                  all("deny all;" in b and "allow 127.0.0.1;" in b for b in health_blocks),
+                  f"{len(health_blocks)} 个 /health 块")
+            check(f"{site.name} 提供公共探活口 /healthz",
+                  "location = /healthz" in stxt)
+        # 端点表：凡是把 /v1 前缀反代到后端的站点，必须另有 /v1/endpoints 精确封堵。
+        # 只写 location /v1 是不够的——前缀匹配会把 /v1/endpoints 一并反代出去，
+        # 端点表（= 攻击面清单）会原样吐出。门户站就踩过这个坑（2026-12-30 修复）。
+        if "location /v1" in stxt or "location /v1/" in stxt:
+            check(f"{site.name} 精确封堵了 /v1/endpoints",
+                  "location = /v1/endpoints" in stxt and "deny all;" in stxt)
+
+    deploy_sh = pathlib.Path(r"D:/GenzLTDbackup/looma-zervi/scripts/deploy-looma-106.sh")
+    if deploy_sh.is_file():
+        dtxt = deploy_sh.read_text(encoding="utf-8", errors="replace")
+        check("deploy 脚本按目录遍历安装站点文件",
+              "scripts/nginx" in dtxt and '*.conf' in dtxt)
+        check("deploy 脚本对站点文件数有硬校验",
+              "site_count" in dtxt and "-ge 4" in dtxt)
+
+    ga = pathlib.Path(r"D:/GenzLTDbackup/looma-zervi/.gitattributes")
+    if ga.is_file():
+        check("looma-zervi .gitattributes 覆盖 *.conf 的 LF 归一",
+              "*.conf text eol=lf" in ga.read_text(encoding="utf-8", errors="replace"))
+
+    # M5 固件：后端接入地址可配置 + 明文客户端分支
+    m5_main_file = M5 / "src/main.cpp"
+    if m5_main_file.is_file():
+        m5txt = m5_main_file.read_text(encoding="utf-8", errors="replace")
+        check("M5 固件已把后端接入地址改为 NVS 可配置",
+              'kBaseUrlPrefKey = "base_url"' in m5txt and "gatewayBaseUrl()" in m5txt)
+        check("M5 固件默认走 106 明文直连",
+              'kDefaultBaseUrl = "http://106.52.73.17"' in m5txt)
+        check("M5 固件 httpGet 支持明文客户端",
+              "WiFiClient plain" in m5txt and "useTls" in m5txt)
+        check("M5 固件不再把 api 域名硬编码为接入地址",
+              'const std::string base = "https://' not in m5txt)
+        check("M5 固件串口支持 base <url> 热改",
+              'line.rfind("base "' in m5txt)
+        # 域名字节必须正确：第 7 字节是 b(0x62)，不是 o(0x6f)
+        api_host = bytes.fromhex("6170692e737a626f6c656e742e636f6d").decode("ascii")
+        check("M5 固件内 api 域名字节正确（第 7 字节为 b）",
+              api_host in m5txt and ("api." + "sz" + "obolent.com") not in m5txt)
 
     # 向量副本缺失状况：登记册称 m5 / PlanetX 缺副本、ai-passport 有副本
     check("ai-passport 向量副本在位",
