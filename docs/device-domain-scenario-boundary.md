@@ -1,6 +1,6 @@
 # 设备域 vs 场景域边界登记表（初稿）
 
-> 版本：v0.1-draft · 2026-12-29 初稿 / 2026-12-30 取证复核 · 状态：**Proposed（待双方确认）**
+> 版本：v0.2-draft · 2026-12-29 初稿 / 2026-12-30 取证复核 / 2026-12-31 补牌机-网关角色分层 · 状态：**Proposed（待双方确认）**
 > 适用范围：`ImartOS`、`ai-passport-pilot`、`m5stack-cores3-lite`、`PlanetX-harmony`、`looma-zervi`、`zervi-rust`、`YeDall`（设备域）
 > 关联文档：`ImartOS/docs/device-link-v1.md`（BLE 链路真源）、`ImartOS/docs/device-link-device-auth.md`（v1.2 Draft）、`GenzLTD/docs` ADR 0013（跨系统隔离边界）、ADR 0015（契约对拍）
 > 说明：本文件是**边界登记草稿**，用于团队逐项确认；确认后再按「变更流程」升为正式口径。未经确认的条目以「待确认」标注。
@@ -26,17 +26,41 @@
 | Q3 | 谁签发、谁校验、谁持久化？ | 三者同属 YeDall | 三者同属 looma |
 | Q4 | 移除设备后该功能是否成立？ | 不成立 | 成立 |
 
-补充红线：**手机是场景入口，设备不发网络请求**；设备只持有 `short_id`、`entry_url`、固件版本并展示摘要，任何「设备直连云端查签到/查绑定」的方案不予接受。
+补充红线（2026-12-31 补：**红线按角色分层，只约束牌机，不约束网关**）：
+
+- **手机是场景入口**。
+- **牌机（badge / passport，ESP32-C3 一类）不发网络请求**：它只持有 `short_id`、`entry_url`、固件版本并展示摘要，任何「牌机直连云端查签到/查绑定」的方案不予接受。
+- **组网网关（hub / M5StickS3 等高资源板）可以向场景域取数**：它是 BLE central，向 106 取回 `result_show` 摘要后再经 BLE 下发给牌机。网关取数**不改变**「牌机是哑终端」这条红线，也不允许网关代牌机持有用户凭证或业务数据。
+- 判据一句话：**谁直接持有用户 token / 业务数据，谁就是场景域；牌机永远不越过网关直连。**
+
+> ⚠️ 旧版这里写的是「设备不发网络请求」，把牌机与网关混称为「设备」。网关联网取数是**当前已实现的架构**（见 §3 角色表与 §11 的 2026-12-31 真机结论），因此必须把两者拆开表述，否则这张表会与固件行为直接矛盾。
 
 ## 3. 角色域定义
 
 | 域 / 层 | 代表仓/服务 | 职责 | 不负责 |
 |---|---|---|---|
 | BLE 链路层（协议真源） | `ImartOS`、`ai-passport-pilot`、`m5stack-cores3-lite`、`PlanetX-harmony` | 设备 ↔ 手机短链协议、状态机、分帧、常量与向量 | 云端业务、设备凭证签发、场景规则 |
+| **牌机（badge / passport）** | `ai-passport-pilot`（ESP32-C3 固件，版本串 `passport-pilot/*`） | **BLE peripheral（被连的一端）**；只持有 `short_id` / `entry_url` / `fw`；接收 `result_show` 并展示摘要；本地卡片身份（`setid/getid`） | **任何网络请求（Wi-Fi / HTTP / DNS）**、用户凭证、业务查询、场景规则 |
+| **组网网关（hub）** | `m5stack-cores3-lite`（ESP32-S3，固件标识 `Passport-HUB1`） | **BLE central（连牌的一端）**：扫描认领、keepalive 保活、多牌聚合；**上行 HTTPS 向场景域取数**并把结果回灌成 BLE `result_show`；组网时作现场局域 hub（SoftAP + DHCP） | 场景业务规则、用户 token 签发、牌机身份签发、OTA 与烧录 |
 | 常驻设备域 | `YeDall`（`iot-device-service` 等） | 设备身份/凭证、`bind/unbind`、设备注册与影子、OTA、BluFi 配网、设备侧安全校验 | jobfair 业务、用户简历/授权、签到结果内容 |
 | 场景域 | `looma-zervi` | 用户账号/授权/同意、jobfair 事件/预约/企业/岗位/签到、`entry_url` 签发与 `/j/<event_id>` 落地页、`result_show` 内容来源 | 设备私钥/凭证、设备注册/影子、OTA |
-| 网关层 | `zervi-rust`（api-gateway） | 路由转发、CORS、链路追踪；按前缀分流并保留完整 path+query | 业务逻辑、鉴权裁决（用户 token 由 looma 校验，设备凭证由 YeDall 校验） |
+| 网关层（HTTP 侧） | `zervi-rust`（api-gateway） | 路由转发、CORS、链路追踪；按前缀分流并保留完整 path+query | 业务逻辑、鉴权裁决（用户 token 由 looma 校验，设备凭证由 YeDall 校验） |
 | 鸿蒙 App | `ImartOS` / `PlanetX-harmony` | BLE central、用户登录/授权、调用场景域、拼装并下发 `result_show` | 设备身份签发、场景后端存储 |
+
+> **两个「网关」不是同一层，别混。**（2026-12-31 补）
+>
+> | | 组网网关（hub） | HTTP 网关（`zervi-rust` api-gateway） |
+> |---|---|---|
+> | 位置 | **现场**：牌机与云端之间 | **云端**：106 上的入口分流 |
+> | 链路 | BLE（`device-link-v1`） | HTTPS（HTTP/1.1） |
+> | 实现 | `m5stack-cores3-lite` 固件（ESP32-S3） | Rust / Axum |
+> | 职责 | 认领牌机、聚合多牌、把 BLE 帧翻译成 HTTPS 请求、再把结果翻译回 BLE 帧 | 按前缀分流到设备域 / 场景域，CORS，链路追踪 |
+> | 不做 | 不签发用户 token、不定业务规则 | 不做业务鉴权裁决、不理解 BLE 语义 |
+>
+> 完整路径：**牌机 ──BLE──► 组网网关 hub ──HTTPS──► zervi-rust api-gateway ──► looma-zervi（场景域）/ YeDall（设备域）**。
+> 关键约束：hub 转译 BLE 帧时**不得**把用户 token / 简历 / 学校等业务数据写进 BLE 帧或设备存储（见 §5 字段归属表）。
+>
+> 两条路径并存：**手机**可以自己当 BLE central 直连牌机（单牌场景），也可以经云端网关调场景域；**hub** 只负责现场多牌聚合与取数回灌。
 
 ## 4. 能力 / 接口归属表
 
@@ -51,6 +75,7 @@
 | `entry_url` 签发 | 由 looma 在活动/设备配置时生成 `https://api.szbolent.com/j/<event_id>?short_id=<short_id>` | **场景域 looma-zervi** | **部分**：落地页与签到链路已实现；`entry_url` 签发未单独成路由（随活动/设备配置写入） | 写入设备走配网/烧录配置，不经运行时 API |
 | `entry_url` 落地页 | `GET /j/<event_id>?short_id=<short_id>` | **场景域 looma-zervi** | **已实现**：`backend/src/api/routes/jobfair_landing_routes.py:119` 注册 `/j/<event_id>`；`backend/src/app.py:365` 挂根路径，优先于 SPA 兜底 | 手机侧打开后完成登录/授权/签到 |
 | jobfair 结果摘要 | 场景接口返回，App 组装 BLE `result_show` | 内容归 looma；传输归 BLE 层 | v1.1 示例可用 | 禁止携带 token/简历/学校/专业/性别/年级/头像 |
+| **网关取数（摘要回灌）** | HTTPS `GET /v1/jobfair/passport/view?short_id=<id>` | **组网网关（hub）向场景域取数**；内容归 looma，传输归 BLE 层 | **已实现并实测**：2026-12-27 探测 106 返回 200 且 `result_show` 形状合规；2026-12-31 真机三卡取数 18/18 成功、零降级 | **牌机不得直连此端点**；网关只转发 `kind`/`headline`/`lines`/`status`/`ttl_s` 白名单字段；legacy `/v1/device-link/result` 仍 404（回退链保留的理由） |
 
 ## 5. 字段归属表
 
@@ -67,25 +92,39 @@
 ## 6. 依赖方向与数据边界
 
 ```
-ImartOS / PlanetX-harmony（手机）
+路径 A —— 手机作为场景入口（人）
+────────────────────────────────────────────────────────────────
+  ImartOS / PlanetX-harmony（手机）
         │ BLE（device-link-v1，v1.1）
         ▼
-Passport 固件（无网络，哑终端）
+  牌机（BLE peripheral，哑终端，无网络）
         ▲
         │ 用户操作 / result_show 摘要
         │
-手机 ──HTTPS──► zervi-rust api-gateway ──┬─ /v1/device-link/* ─► YeDall iot-device-service（常驻设备域）
-                                          ├─ /v1/jobfair/*、/j/* ─► looma-zervi（场景域）
-                                          └─ 其余 /v1/*（现有）──► 各域服务/looma fallback
+  手机 ──HTTPS──► zervi-rust api-gateway ──┬─ /v1/device-link/* ─► YeDall iot-device-service（常驻设备域）
+                                              ├─ /v1/jobfair/*、/j/* ─► looma-zervi（场景域）
+                                              └─ 其余 /v1/*（现有）──► 各域服务/looma fallback
+
+路径 B —— 现场组网（牌机无网，网关取数回灌）
+────────────────────────────────────────────────────────────────
+  牌机（BLE peripheral，哑终端，无网络）
+        ▲ BLE：hub 认领后回灌 result_show
+        │ BLE：扫描认领 / keepalive 保活
+  组网网关 hub（M5StickS3：BLE central + Wi-Fi STA）
+        │ HTTPS：GET /v1/jobfair/passport/view?short_id=（只取白名单摘要字段）
+        ▼
+  zervi-rust api-gateway ──► looma-zervi（场景域）
 ```
 
 强制约束：
 
+0. **牌机与网关不可混谈**（2026-12-31 补）：路径 B 中联网的是**组网网关 hub**，不是牌机。牌机在任何路径下都不发网络请求；把「设备不发网络请求」写成覆盖 hub 的说法会与固件行为矛盾。
 1. **依赖单向**：`looma → YeDall`（如需验设备绑定，走服务间调用 + 服务 token），YeDall **不得**调用 looma 的业务接口或读 looma 数据库。
 2. **不共享数据库、不跨仓 SQL**：跨域一致只走 API/事件。已有支付侧 looma(SQLite) 与 gateway(PG) 不同步是先例，不复制到设备/jobfair 域。
 3. **鉴权不跨域**：用户 JWT/授权/同意只在 looma 校验；设备签名/challenge 只在 YeDall 校验；网关不做业务鉴权裁决。
 4. **错误归属**：域内错误码各自定义并稳定；网关只产生传输层错误。故障排障按「谁返回谁负责」。
 5. **配置与密钥分离**：YeDall 与 looma 各自 `.env`/secret 不互通；跨域服务凭据单独配置。
+6. **组网网关的转译边界**：hub 只能把 BLE 帧翻译成 HTTPS 请求、把 HTTPS 摘要翻译回 BLE `result_show`；它既不是场景域（不签发用户 token、不定业务规则），也不是常驻设备域（不签发牌机身份与设备凭证）。
 
 ## 7. 契约真源与版本
 
@@ -128,6 +167,8 @@ Passport 固件（无网络，哑终端）
 | C6 | 跨域服务间鉴权方式（looma→YeDall 如需要） | 独立服务 token/双向 TLS 二选一，不复用用户 JWT | YeDall、looma |
 | C7 | 本期发布范围 | 只发 v1.1；v1.2 Draft 不合并、不阻塞 | 双方 |
 | C8 | 各边界负责人（owner）与联调联系人 | 每仓指定一人，写入本表后更新为正式版 | 双方 |
+| C9 | **牌机与组网网关的角色分层**（牌机不发网络请求 / 网关可向场景域取数回灌） | 同意按 §2 红线、§3 角色表、§6 路径 B 拆分；hub 只做 BLE↔HTTPS 转译与多牌聚合，不签发用户 token、不定业务规则 | m5stack、ImartOS、looma、zervi-rust |
+| C10 | **「设备不发网络请求」这一旧表述的适用范围** | 旧文案按牌机理解；凡涉及 hub 的表述一律改用「组网网关」，避免与固件行为矛盾 | 双方 |
 
 ## 11. 当前差距（2026-12-30 本地取证复核）
 
@@ -136,7 +177,7 @@ Passport 固件（无网络，哑终端）
 - `looma-zervi`：jobfair 合同测试实跑 `test_jobfair_contract.py` = **13 passed**（另有 `test_jobfair_visitor_checkin.py` 17 passed、`test_jobfair_passport_phase12.py` 16 passed、`test_jobfair_checkin.py` 5 passed）；**签到路由与 `/j/<event_id>` 落地页均已实现**（见 §4）；`jobfair-checkin-v1.json` 契约在 `ai-passport-pilot/contracts/`；本地 SQLite 有 schema drift 警告。
 - `zervi-rust`：`/v1/jobfair/*` 当前经 fallback 转发至 looma（实测可达）；**已有** `api-gateway/static/jobfair-checkin.html`（`main.rs:393` 挂 `jobfair_checkin_page`）；**仍无显式 `/v1/device-link/*` 路由**——`main.rs` 全部 route 中 `device-link` 零命中，`/v1/device-link/*` 目前只能落 fallback。
 - `YeDall`：本地 `iot-device-service` 无 `device-link/bind` 实现（v1.2 范围内可接受）。
-- 固件分支：`ai-passport-pilot` 默认分支 `master` 已在 `06d2ab2`（与远端一致，behind=0）；未合入主线的分支：`feat/badge-short-id-provisioning` 领先 1 提交（`7c4c94c` 串口 `setid/getid` 身份烧录）；`m5stack-cores3-lite` 的 `feat/softap-provisioning` **分支仍在远端**（领先 main 1 提交 `d7a6dd6` SoftAP 配网门户），并非已删除。
+- 固件分支：`ai-passport-pilot` 默认分支 `master` 已在 `c0369cf`（与远端一致，behind=0）；原先未合入主线的 `feat/badge-short-id-provisioning`（串口 `setid/getid` 身份烧录）**已由 PR #34 合入 master**，远端分支随之删除 —— 能力现在在 `master` 上，不要再去那条已删的分支里找；`m5stack-cores3-lite` 的 `feat/softap-provisioning` **仍在远端**（SoftAP 配网门户），须先 rebase 到 main 再开 PR，否则会把 main 上已修的逻辑带回来。
 - 真机（2026-12-30 本机实测）：
   - **AI Passport（ESP32-C3）**：MAC `20:25:65:03:31:fc`，USB 枚举于 COM5；BLE 广播名 `Passport-A7K2`，`short_id=BP01A7K2`，固件 `passport-pilot/0fcaac1`。主机侧（bleak/WinRT）完成完整链路：
     - 服务发现：`f037f70b-31a1-4734-864f-bf17913f39bc`，特征 `0c289b39-…`(RX) / `02536e6f-…`(TX)；
@@ -146,3 +187,11 @@ Passport 固件（无网络，哑终端）
     - 另测得 `err{PROTO_UNSUPPORTED}`：缺失 `d.proto` 时的合法拒绝，证明协议版本协商生效。
   - **M5StickS3 网关（ESP32-S3-PICO-1，8MB flash + 8MB PSRAM）**：MAC `1c:e4:cb:63:ab:30`，USB 枚举于 COM4，固件已是 `Passport-HUB1` 多 peer 版本；因未配置 Wi-Fi 停在 SoftAP 配网模式（AP 名 `AI-PASSPORT-AB30`），未进入网关正常态，故**网关侧 BLE 中继与 Wi-Fi 上行本次未验证**。
   - **ai-passport 串口日志本次未抓到**（`read_serial_heartbeat.py` 与裸 pyserial 均读到 0 字节）；上述结论来自 BLE 侧实测，不依赖串口日志。
+- **2026-12-31 真机复测：路径 B（牌机无网 / 网关取数回灌）在真机上成立。** 本轮把 §3 的角色分层从设计意图变成了实测结论：
+  - **USB 枚举**：hub（COM4）+ 三张牌同时在位；hub 固件 uptime 连续（期间未重启）。
+  - **BLE 广播**：三张牌全部广播，`Passport-C9M4` RSSI = -53 且携带 passport 服务 UUID。
+  - **hub 侧 peer 表**：`peers=3/3`，`bound peer=BP02C9M4`。
+  - **牌侧串口**：无 `entry card fields invalid`，uptime 持续（不再是每 40s 一断）。
+  - **180 秒三卡联合验证**：取数 `gw:0 18/18`、`gw:1 17/17`、`gw:2 18/18`；牌侧主动断链 0 次、DNS 失败 0 次、降级 0 次、Wi-Fi 自愈 0 次。
+  - **候选队列化实战闭环**：DEFC 掉线一次（`reason=520` = `BLE_HS_HCI_ERR(0x08)` Connection Timeout）后，hub 自动 `scan candidate → claim target → hello_ack → bound peer` 重连成功。
+  - ⇒ **联网的是 hub，牌机全程只跑 BLE**。判定分四层（USB 枚举 / BLE 广播 / hub peer 表 / 牌侧串口），缺一层都不能算「牌在线」。完整日志与逐层判别方法见 `docs/blocked-items-registry.md` §2.9。

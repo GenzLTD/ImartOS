@@ -687,6 +687,45 @@ if REGISTRY.exists():
 else:
     check("阻塞登记册存在", False, f"未找到 {REGISTRY}")
 
+# --- 2026-12-31：§2 / §3 / §4 / §6 / §10 / §11 的牌机-网关角色分层 ---
+# 这组断言守的是「分层口径」：牌机（BLE peripheral，不联网）与组网网关
+# （BLE central，联网取数回灌）必须始终分开表述。旧的「设备不发网络请求」
+# 把两者混称为「设备」，与固件实际行为直接矛盾。
+check("边界文档 §2 红线按角色分层（牌机不发网络请求 / 网关可向场景域取数）",
+      "牌机（badge / passport，ESP32-C3 一类）不发网络请求" in doc
+      and "组网网关（hub / M5StickS3 等高资源板）可以向场景域取数" in doc
+      and "牌机永远不越过网关直连" in doc)
+check("边界文档 §3 角色表含牌机行（BLE peripheral、不负责网络请求）",
+      "牌机（badge / passport）" in doc
+      and "BLE peripheral（被连的一端）" in doc
+      and "任何网络请求（Wi-Fi / HTTP / DNS）" in doc)
+check("边界文档 §3 角色表含组网网关行（BLE central、向场景域取数回灌）",
+      "组网网关（hub）" in doc
+      and "BLE central（连牌的一端）" in doc
+      and "Passport-HUB1" in doc)
+check("边界文档 §3 辨析了两个网关（现场 BLE hub vs 云端 HTTP 网关）",
+      "两个「网关」不是同一层" in doc
+      and "现场" in doc and "云端" in doc)
+check("边界文档 §6 依赖图标出 hub 这一跳（BLE→HTTPS 的现场路径 B）",
+      "组网网关 hub" in doc
+      and "BLE central + Wi-Fi STA" in doc
+      and "路径 B" in doc)
+check("边界文档 §4 声明网关取数归属且牌机不得直连该端点",
+      "网关取数（摘要回灌）" in doc
+      and "牌机不得直连此端点" in doc)
+check("边界文档把「设备不发网络请求」标注为只约束牌机",
+      "红线按角色分层，只约束牌机，不约束网关" in doc
+      and "把牌机与网关混称为「设备」" in doc)
+check("边界文档 §11 记录 2026-12-31 真机分层结论",
+      "路径 B（牌机无网 / 网关取数回灌）在真机上成立" in doc
+      and "peers=3/3" in doc
+      and "联网的是 hub，牌机全程只跑 BLE" in doc)
+check("边界文档 §10 新增牌机/网关分层的待确认项（C9 / C10）",
+      "| C9 |" in doc and "| C10 |" in doc)
+check("边界文档 §11 已更正 ai-passport 短号分支现状（能力在 master，分支已删）",
+      "已由 PR #34 合入 master" in doc
+      and "远端分支随之删除" in doc)
+
 # --- 汇总 ---
 failed = [r for r in results if not r[0]]
 print(f"{len(results) - len(failed)}/{len(results)} assertions passed")
