@@ -48,7 +48,7 @@
 | 设备注册/影子/OTA/BluFi | YeDall `iot-device-service` 既有接口 | 常驻设备域 YeDall | YeDall 已有服务骨架 | 不承载场景字段 |
 | jobfair 事件/成员/企业/撮合 | `/v1/jobfair/events`、`/events/<id>/members`、`/events/<id>/companies`、`/events/<id>/fit` | **场景域 looma-zervi** | 已实现，jobfair 合同测试通过 | 本地需 `JOBFAIR_ENABLED=true` |
 | jobfair 签到 | `jobfair-checkin-v1`（契约已定；路径为 `POST /v1/jobfair/check-in` 与 `POST /v1/jobfair/check-in/visitor`） | **场景域 looma-zervi** | **已实现**：`backend/src/api/routes/jobfair_event_routes.py` 注册 `/check-in`(L505)、`/check-in/visitor`(L554)、`/passport/bind`(L630)、`/passport/revoke`(L749)、`/passport/view`(L818)；契约见 `ai-passport-pilot/contracts/jobfair-checkin-v1.json`（状态 `implemented_deployed`，106 于 2026-12-25 部署验证） | 本地合同测试 `test_jobfair_contract.py` 13 passed |
-| `entry_url` 签发 | 由 looma 在活动/设备配置时生成 `https://api.szobolent.com/j/<event_id>?short_id=<short_id>` | **场景域 looma-zervi** | **部分**：落地页与签到链路已实现；`entry_url` 签发未单独成路由（随活动/设备配置写入） | 写入设备走配网/烧录配置，不经运行时 API |
+| `entry_url` 签发 | 由 looma 在活动/设备配置时生成 `https://api.szbolent.com/j/<event_id>?short_id=<short_id>` | **场景域 looma-zervi** | **部分**：落地页与签到链路已实现；`entry_url` 签发未单独成路由（随活动/设备配置写入） | 写入设备走配网/烧录配置，不经运行时 API |
 | `entry_url` 落地页 | `GET /j/<event_id>?short_id=<short_id>` | **场景域 looma-zervi** | **已实现**：`backend/src/api/routes/jobfair_landing_routes.py:119` 注册 `/j/<event_id>`；`backend/src/app.py:365` 挂根路径，优先于 SPA 兜底 | 手机侧打开后完成登录/授权/签到 |
 | jobfair 结果摘要 | 场景接口返回，App 组装 BLE `result_show` | 内容归 looma；传输归 BLE 层 | v1.1 示例可用 | 禁止携带 token/简历/学校/专业/性别/年级/头像 |
 

@@ -23,6 +23,7 @@ import subprocess
 import sys
 
 DOC = pathlib.Path(r"D:/GenzLTD/ImartOS/docs/device-domain-scenario-boundary.md")
+IMARTOS_ROOT = pathlib.Path(r"D:/GenzLTD/ImartOS")
 LOOMA = pathlib.Path(r"D:/GenzLTDbackup/looma-zervi/backend/src")
 ZERVI = pathlib.Path(r"D:/GenzLTDbackup/zervi-rust/api-gateway")
 JOBFAIR = LOOMA / "api/routes/jobfair_event_routes.py"
@@ -149,6 +150,22 @@ for bad in [
 
 # --- 文档必须声明的关键数字 ---
 check("文档写明门禁 97 checks", "97 checks" in doc or "97/97" in doc)
+
+# --- 生产 API 域名口径 ---
+# The production source is api.szobolent.com (CN 106). api.szobolent.com.cn was the
+# 2026-07 cutover plan and api.genz.ltd is retired. The typo "api.szobolent.com"
+# (sz-o-bolent) has no basis anywhere in the organisation and must never appear.
+PRODUCTION_API_HOST = "api.sz" + "bolent.com"
+TYPO_API_HOST = "api.sz" + "obolent.com"
+check("文档不含 api.szobolent.com 拼写错误", TYPO_API_HOST not in doc)
+check("文档不含已废弃域名 api.genz.ltd", "api.genz.ltd" not in doc)
+check("文档不含已作废的 .com.cn 切换规划域名", "api.szobolent.com.cn" not in doc)
+if PRODUCTION_API_HOST in doc:
+    check("文档使用的生产域名与真源一致",
+          PRODUCTION_API_HOST in (IMARTOS_ROOT / "docs/device-link-v1.md").read_text(encoding="utf-8"),
+          "真源 device-link-v1.md 未出现该域名")
+else:
+    check("文档引用生产域名", False, f"未找到 {PRODUCTION_API_HOST}")
 
 # --- 汇总 ---
 failed = [r for r in results if not r[0]]
