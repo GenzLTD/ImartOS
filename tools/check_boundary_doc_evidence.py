@@ -382,6 +382,20 @@ if REGISTRY.exists():
     check("登记册 §1.2 指向的已备案域名是 api. 域而非裸域",
           "挂到已备案的 `" + filed_api + "` 下" in reg
           and "挂到已备案的 `" + bare_domain + "` 下" not in reg)
+    # --- 2026-12-30 真机定位：use-after-scope 导致真机 HTTPS 400 ---
+    check("登记册记录 use-after-scope 根因",
+          "use-after-scope" in reg
+          and "HTTPClient::begin(client, url)" in reg
+          and "只保存 client 的指针" in reg)
+    check("登记册记录 nginx 400 正文的特征串",
+          "The plain HTTP request was sent to HTTPS port" in reg)
+    check("登记册记录真机复测通过（base test 200 + 工牌拿到真实视图）",
+          "base test OK code=200 body=ok" in reg
+          and "降级兜底 **0** 条" in reg)
+    check("登记册记录这类问题的排查顺序（先看 4xx 正文、PC 对照、排除 TLS、回头读代码）",
+          "先看 4xx 的正文" in reg
+          and "PC 同请求对照" in reg
+          and "逐项排除 TLS 层" in reg)
 
     # 站点文件纳管：looma-zervi/scripts/nginx/ 下应有 >= 4 个 .conf
     nginx_sites = pathlib.Path(r"D:/GenzLTDbackup/looma-zervi/scripts/nginx")
@@ -444,6 +458,20 @@ if REGISTRY.exists():
               "2.4 GHz only" in m5txt)
         check("M5 固件 wifi status 打出 WL_NO_SSID_AVAIL 的可读名字",
               "WL_NO_SSID_AVAIL" in m5txt)
+        # 2026-12-30 真机定位：HTTPClient::begin(client, url) 只保存 client 的指针，
+        # client 若声明在块内，出块即析构 → HTTPClient 里是悬垂指针 → 跳过 TLS 握手、
+        # 把请求明文打到 443 → nginx 回 400 "plain HTTP request was sent to HTTPS port"。
+        # 真实机复现：PC 同请求 200、真机 400。修复后 client 必须是函数作用域对象。
+        check("M5 固件的 TLS client 是函数作用域对象（不是块内局部）",
+              "WiFiClientSecure secureClient;" in m5txt
+              and "WiFiClient plainClient;" in m5txt
+              and "WiFiClientSecure secure;" not in m5txt
+              and "WiFiClient plain;" not in m5txt)
+        check("M5 固件对任何状态码都取回响应体（4xx 正文是唯一线索）",
+              "if (code > 0) body = http.getString().c_str();" in m5txt)
+        check("M5 固件记录取数失败的原因与 URL",
+              "view fetch failed, code=" in m5txt
+              and "fallback fetch failed, code=" in m5txt)
         # 异步扫描：同步 scanNetworks() 会阻塞 2–4 秒，足以让 BLE supervision timeout 掉线
         check("M5 固件 wifi scan 采用异步扫描（避免阻塞 BLE 主循环）",
               "scanNetworks(/*async=*/true" in m5txt

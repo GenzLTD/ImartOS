@@ -309,6 +309,57 @@ if (g_wifiSsid.empty()) g_wifiSsid = GATEWAY_WIFI_SSID;  // 编译期宏兜底
 工牌侧回报 `"waiting for wifi"` / `"106 view unavailable"` ⇒ 断链根因就是 M5 的 WiFi；
 WiFi 一通，BLE 组网 → 106 后端 → 工牌渲染整条链路自动恢复（实测两个 peer 均 state=3，均拿到后端 view）。
 
+### 2.6 ✅ 已修复：真机 HTTPS 400 —— Arduino HTTPClient 的 use-after-scope（2026-12-30 21:00 真机定位）
+
+烧录新固件到 COM4 的 M5 StickS3 后，`base test` 稳定返回 **HTTP 400**，工牌只能拿到降级兜底。
+但同一台 PC 用**完全相同的请求头**打同一地址返回 **200 + 真实业务 JSON**
+⇒ 与域名、备案、网络都无关，问题在设备侧。
+
+**400 的正文就是答案**。PC 侧复现「明文打 443」得到 nginx 的原话：
+
+```
+HTTP/1.1 400 Bad Request
+<title>400 The plain HTTP request was sent to HTTPS port</title>
+```
+
+⇒ 设备的请求**根本没走 TLS**，是明文打到 443 端口。
+
+**根因：use-after-scope**
+
+```cpp
+if (useTls) {
+  WiFiClientSecure secure;             // 局部对象
+  secure.setInsecure();
+  started = http.begin(secure, url);   // ← HTTPClient 只存下它的指针
+}                                     // ← 这里 secure 就析构了
+code = http.GET();                    // ← 之后才用 → _client 是悬垂指针
+```
+
+`HTTPClient::begin(client, url)` **只保存 client 的指针**，真正使用它是在后面的 `http.GET()`。
+client 出了作用域即析构，HTTPClient 里留下悬垂指针；再去读已释放内存里的 socket 状态，
+`connected()` 误判成「已经连上了」，于是**跳过 TLS 握手**，把请求明文写进旧 fd。
+Arduino 官方例程把 client 放在全局（或与 HTTPClient 同生命周期），正是为此。
+
+**修复**（`m5stack-cores3-lite` `18df1af`）：两个 client 提到函数作用域，覆盖 `begin()` 与 `GET()` 全程。
+
+**配套的可观测性改进**（同一次改动）：
+- `httpGet()` 对**任何**状态码都取回响应体 —— 4xx 的正文往往就是唯一线索（本次直接点名了成因）
+- `fetchViewFrom106()` 记录失败原因与 URL —— 此前取数失败只是静默降级，日志看不出任何异常
+
+**真机复测结论（COM4，2026-12-30 21:05）**：
+- `base test OK code=200 body=ok`（TLS 正常，已备案域名 443 打通）
+- 两块工牌都拿到**后端真实视图**：`"status":"empty","headline":"未找到入场记录"`
+- 降级兜底 **0** 条（修复前每轮都有 `"status":"degraded"` / `"106 view unavailable"`）
+
+⇒ **已备案域名的 HTTPS 链路在真机上已完全打通**，工牌端到端可用。
+
+> ⚠️ 排查这一类「设备侧 HTTP 异常」的通用顺序（本次走了弯路，值得记）：
+> 1. **先看 4xx 的正文**，不要只看状态码 —— nginx / 后端的正文通常直接点名成因
+> 2. **PC 同请求对照** —— 同 URL 同请求头，PC 通则问题在设备侧
+> 3. **逐项排除 TLS 层** —— SNI 有无、SNI 用裸域、TLS 1.2 / 1.3、换 Host；
+>    本次 7 种组合全部 200，才把 TLS 层排除掉
+> 4. **回头读自己写的代码** —— 不是读文档，是读自己那段「看起来对」的代码
+
 ---
 
 ## 3. 不依赖办理，可立即推进的事项
