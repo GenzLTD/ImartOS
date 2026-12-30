@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Verify every code reference asserted in device-domain-scenario-boundary.md.
+
+Each entry maps a claim in the document to an on-disk fact that must hold:
+a route definition at a specific line, a file that must exist, a file that
+must NOT exist, or a git ref that must exist. The script exits non-zero when
+any assertion drifts, so the document cannot silently rot again.
+
+LOCAL TOOL, NOT A CI GATE. It reads sibling checkouts at fixed absolute paths
+(the D:/GenzLTDbackup backup disk), so it only runs on a machine that has that
+layout. The cross-repo contract gate that CI does run is
+tools/check_device_link_contract.py; this one guards the prose of the
+boundary registry, which CI cannot check without the sibling repositories.
+
+Usage:
+    python tools/check_boundary_doc_evidence.py
+"""
+from __future__ import annotations
+
+import pathlib
+import re
+import subprocess
+import sys
+
+DOC = pathlib.Path(r"D:/GenzLTD/ImartOS/docs/device-domain-scenario-boundary.md")
+LOOMA = pathlib.Path(r"D:/GenzLTDbackup/looma-zervi/backend/src")
+ZERVI = pathlib.Path(r"D:/GenzLTDbackup/zervi-rust/api-gateway")
+JOBFAIR = LOOMA / "api/routes/jobfair_event_routes.py"
+LANDING = LOOMA / "api/routes/jobfair_landing_routes.py"
+APP = LOOMA / "app.py"
+MAIN_RS = ZERVI / "src/main.rs"
+AI = pathlib.Path(r"D:/GenzLTDbackup/ai-passport-pilot")
+M5 = pathlib.Path(r"D:/GenzLTDbackup/m5stack-cores3-lite")
+PLANETX = pathlib.Path(r"D:/GenzLTDbackup/PlanetX-harmony")
+
+results: list[tuple[bool, str, str]] = []
+
+
+def check(label: str, ok: bool, detail: str = "") -> None:
+    results.append((ok, label, detail))
+
+
+def route_line(path: pathlib.Path, route: str) -> int | None:
+    """Line number of the route decorator for `route`, or None."""
+    if not path.is_file():
+        return None
+    for idx, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        if line.startswith("@") and f'route("{route}"' in line:
+            return idx
+    return None
+
+
+def git_ok(repo: pathlib.Path, *args: str) -> bool:
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    return proc.returncode == 0
+
+
+doc = DOC.read_text(encoding="utf-8")
+jobfair_lines = JOBFAIR.read_text(encoding="utf-8", errors="replace").splitlines()
+landing_lines = LANDING.read_text(encoding="utf-8", errors="replace").splitlines()
+app_lines = APP.read_text(encoding="utf-8", errors="replace").splitlines()
+main_lines = MAIN_RS.read_text(encoding="utf-8", errors="replace").splitlines()
+
+# --- §4 jobfair 签到：五条路由必须在文档所述行号 ---
+for route, doc_line in [
+    ("/check-in", 505),
+    ("/check-in/visitor", 554),
+    ("/passport/bind", 630),
+    ("/passport/revoke", 749),
+    ("/passport/view", 818),
+]:
+    actual = route_line(JOBFAIR, route)
+    check(
+        f"jobfair 路由 {route} 在 L{doc_line}",
+        actual == doc_line,
+        f"actual=L{actual}",
+    )
+
+# --- §4 entry_url 落地页 ---
+check("landing 路由 /j/<event_id> 在 L119",
+      route_line(LANDING, "/j/<event_id>") == 119,
+      f"actual=L{route_line(LANDING, '/j/<event_id>')}")
+check("app.py 挂 jobfair_landing_bp 在 L365",
+      any("register_blueprint(jobfair_landing_bp)" in l for l in app_lines[364:365]),
+      f"L365={app_lines[364].strip()[:60] if len(app_lines) > 364 else 'n/a'}")
+
+# --- §4 / §7 jobfair-checkin-v1 契约真源 ---
+contract = AI / "contracts/jobfair-checkin-v1.json"
+check("jobfair-checkin-v1.json 存在于 ai-passport-pilot/contracts/", contract.is_file())
+if contract.is_file():
+    ctext = contract.read_text(encoding="utf-8", errors="replace")
+    check("契约状态为 implemented_deployed", '"implemented_deployed"' in ctext)
+    check("契约 owner 标注 looma-zervi", '"owner": "looma-zervi"' in ctext)
+check("looma-zervi/contracts/ 下没有 jobfair-checkin-v1.json（避免第二真源）",
+      not (pathlib.Path(r"D:/GenzLTDbackup/looma-zervi/contracts/jobfair-checkin-v1.json")).exists())
+
+# --- §11 zervi-rust ---
+check("zervi-rust 无显式 /v1/device-link/* 路由（doc 断言 device-link 零命中）",
+      not any("device-link" in l for l in main_lines),
+      "main.rs 出现 device-link，断言需更新")
+check("zervi-rust jobfair_checkin_page 在 L393",
+      any("async fn jobfair_checkin_page" in l for l in main_lines[392:393]),
+      f"L393={main_lines[392].strip()[:60] if len(main_lines) > 392 else 'n/a'}")
+check("zervi-rust 存在 static/jobfair-checkin.html",
+      (ZERVI / "static/jobfair-checkin.html").is_file())
+
+# --- §11 PlanetX：副本必须不存在 ---
+check("PlanetX 没有 docs/device-link-v1.md 副本",
+      not (PLANETX / "docs/device-link-v1.md").exists())
+check("PlanetX 没有 docs/device-link-v1.vectors.json 副本",
+      not (PLANETX / "docs/device-link-v1.vectors.json").exists())
+check("PlanetX .ets 常量副本在位",
+      (PLANETX / "entry/src/main/ets/device-link/DeviceLinkTypes.ets").is_file())
+
+# --- §11 m5：向量副本不存在（doc 断言门禁只对 ai-passport 校验向量） ---
+check("m5stack 没有向量副本（故门禁不计其 vectors check）",
+      not list(M5.glob("**/device-link-v1.vectors.json")))
+
+# --- §11 固件分支：仍存在且领先 ---
+for repo, branch, expect_ahead in [
+    (AI, "feat/badge-short-id-provisioning", "1"),
+    (M5, "feat/softap-provisioning", "1"),
+]:
+    ref = f"origin/{branch}"
+    exists = git_ok(repo, "rev-parse", "--verify", ref)
+    check(f"{repo.name}: {branch} 分支仍在远端", exists)
+    if exists:
+        ahead = subprocess.run(
+            ["git", "-C", str(repo), "rev-list", "--count",
+             f"origin/{'master' if repo == AI else 'main'}..{ref}"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
+        check(f"{repo.name}: {branch} 领先 {expect_ahead} 提交", ahead == expect_ahead, f"ahead={ahead}")
+
+# --- 文档内不得残留已证伪的断言 ---
+for bad in [
+    "98 checks", "98/98",
+    "建议 `looma-zervi/contracts/`",
+    "本机未找到该文件",
+    "已补但未提交",
+    "| **缺失**",
+    "无签到路由",
+    "本地实测 404",
+    "无 `jobfair-checkin.html`",
+]:
+    check(f"文档不含已证伪断言：{bad!r}", bad not in doc)
+
+# --- 文档必须声明的关键数字 ---
+check("文档写明门禁 97 checks", "97 checks" in doc or "97/97" in doc)
+
+# --- 汇总 ---
+failed = [r for r in results if not r[0]]
+print(f"{len(results) - len(failed)}/{len(results)} assertions passed")
+for ok, label, detail in results:
+    if not ok:
+        print(f"FAIL {label}" + (f" | {detail}" if detail else ""))
+sys.exit(1 if failed else 0)

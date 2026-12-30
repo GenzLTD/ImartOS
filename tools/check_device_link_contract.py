@@ -153,6 +153,13 @@ AI_CONTAINS = [ContainsCheck(f"err code {code}", AI_BASE + "src/device_link_sess
 AI_VECTORS = VectorsCheck("vectors sha256", "tests/vectors/device-link-v1.vectors.json",
                           "docs/device-link-v1.vectors.json")
 
+# Copies the m5 and planetx repositories are expected to ship once they add them.
+# See --require-vectors: these two checks are opt-in until the copies land.
+M5_VECTORS = VectorsCheck("vectors sha256", "tests/vectors/device-link-v1.vectors.json",
+                           "docs/device-link-v1.vectors.json")
+PLANETX_VECTORS = VectorsCheck("vectors sha256", "docs/device-link-v1.vectors.json",
+                                "docs/device-link-v1.vectors.json")
+
 
 def normalize(value: str) -> object:
     text = value.strip().strip("\"'")
@@ -217,6 +224,12 @@ def main() -> int:
                         help="repository root; repeatable (imartos, ai-passport, m5, planetx)")
     parser.add_argument("--require-all", action="store_true",
                         help="fail when a repository is not provided or not found")
+    parser.add_argument("--require-vectors", action="store_true",
+                        help="also require the m5 and planetx copies of the authoritative "
+                             "vectors file to be present and byte-identical. Off by default: "
+                             "those two repositories do not ship the copy yet, and turning it "
+                             "on would red every pull request until they do. Turn it on in "
+                             "the same change that lands the copies.")
     args = parser.parse_args()
 
     defaults = {
@@ -235,6 +248,13 @@ def main() -> int:
         "m5": (M5_CHECKS, M5_CONTAINS, None),
         "ai-passport": (AI_CHECKS, AI_CONTAINS, AI_VECTORS),
     }
+
+    # Optional stricter mode: require the vectors copy in the two repositories that
+    # do not ship one yet. Disabled by default so the gate stays green while those
+    # copies are still missing; enable it in the same change that lands them.
+    if args.require_vectors:
+        suites["planetx"] = (suites["planetx"][0], suites["planetx"][1], PLANETX_VECTORS)
+        suites["m5"] = (suites["m5"][0], suites["m5"][1], M5_VECTORS)
 
     total = 0
     failures = 0
