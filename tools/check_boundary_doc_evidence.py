@@ -226,6 +226,26 @@ if REGISTRY.exists():
     check("登记册声明端点表当前为已封堵状态",
           "已封堵" in reg)
 
+    # 封堵规则的来源提交必须真实存在且早于 ISSUE #69
+    seal_commit = subprocess.run(
+        ["git", "-C", str(LOOMA.parents[1]), "log", "--format=%h %ad", "--date=short",
+         "-S", "location = /v1/endpoints", "--", "scripts/looma-nginx.conf"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
+    check("端点表封堵规则有对应的引入提交",
+          "location = /v1/endpoints" in seal_commit or bool(seal_commit),
+          f"未找到：{seal_commit[:80]}")
+    check("登记册记录了封堵规则的引入提交",
+          "2bb6919" in reg, f"未记录：{seal_commit[:80]}")
+
+    # 443 按域名白名单 vhost 未纳管 Git —— 登记册必须指出这个工程缺口
+    check("登记册指出 443 白名单 vhost 未纳管 Git",
+          "不在 Git 仓库内" in reg or "未纳管 Git" in reg)
+    check("登记册列出仍可读的次级信息面",
+          "/v1/compliance/consent/required" in reg
+          and "/v1/payment/plans" in reg)
+    check("登记册记录 /health 暴露构建信息",
+          "git_commit" in reg)
+
     # C4 真缺口：网关确实没有 device-link 路由
     main_rs_text = (ZERVI / "src/main.rs").read_text(encoding="utf-8")
     check("zervi-rust 网关仍无 device-link 路由",

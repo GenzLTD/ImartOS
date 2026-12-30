@@ -100,7 +100,7 @@ GET /health
 
 ## 3. 不依赖办理，可立即推进的事项
 
-### 3.1 🟡 `looma-zervi` ISSUE #69 更正：端点表**已封堵**（原 P0 判定被推翻）
+### 3.1 🟡 `looma-zervi` ISSUE #69 更正：端点表**已封堵**，但仍有**次级信息面可读**
 
 来源：`looma-zervi` ISSUE #69（2026-12-08）标记为 P0，要求「立即单独立单修复，不等联调结束」。
 
@@ -110,30 +110,46 @@ GET /health
 > 逐字节追查后确认：该 200 响应**不是端点表**，而是腾讯云 **webblock 备案提示页**（`<title>备案</title>`）。
 > 关键证据：urllib 的实际连接序列为 `[('szbolent.com', 80), ('dnspod.qcloud.com', 443)]` —— 第二个条目是 **302 重定向的落点**（302 → `dnspod.qcloud.com/static/webblock.html` → 200 + 16790 bytes 备案页），不是代理。
 
-**真实暴露面复测（2026-12-30，绕开 webblock 直连源站）：**
+**端点表本体的真实状态（2026-12-30 绕开 webblock 复测）：**
 
 | 访问方式 | Host / SNI | `/v1/endpoints` | 判定 |
 |---|---|---|---|
-| 公网 80 | `sz`+`bolent.com` | 302 → 备案提示页 | webblock 挡住 |
-| 公网 80 | `api.sz`+`bolent.com` | 302 → 备案提示页 | webblock 挡住 |
-| 直连 80 | `localhost`（未配 vhost） | **404** | **已封堵** |
-| 直连 443 | `localhost`（未配 vhost） | **403 Forbidden** | **已封堵** |
-| 直连 443 | `api.sz`+`bolent.com` | ConnectionReset | webblock |
+| 公网 80 | `sz`+`bolent.com` / `api.sz`+`bolent.com` | 302 → 备案提示页 | webblock 挡住 |
+| 直连 80 | `localhost`（未配 vhost） | **404**（nginx `location = /v1/endpoints { return 404; }`） | **已封堵** |
+| 直连 443 | `localhost` / `szbolent.cn` | **403 Forbidden**（nginx 层） | **已封堵** |
 
-**封堵规则的真实位置**（ISSUE #69 指认有误）：`looma-zervi/scripts/looma-nginx.conf` L12-18
+封堵规则的真实位置：**`looma-zervi/scripts/looma-nginx.conf` L12-18**，由提交 `2bb6919`（**2026-11-09**）引入 —— 比 ISSUE #69 早一个月。
 
-```nginx
-location = /v1/endpoints {    return 404; }
-location = /v1/endpoints/ {   return 404; }
-```
+**ISSUE #69 指认的两处错误：**
 
-**结论与仍需做的两件事：**
+| ISSUE #69 原文 | 实际 |
+|---|---|
+| 「生效的 443 server 在 `nginx.conf` 第 362 行起」 | `looma-zervi/docker/nginx.conf` 全文只有 **221 行**，无第 362 行；该文件只有 `api.genz.ltd` / `tspace.genz.ltd` 两个 vhost，**无 `szbolent.com` vhost** |
+| 「白名单在 `api.sz`+`bolent.com`.conf，该文件 443 段全部注释」 | 该文件在仓库中**根本不存在**；封堵规则在 `scripts/looma-nginx.conf` |
+| 「`/v1/endpoints` = 200 / 5605 bytes 完整端点表」 | **端点表本体已被 nginx 封堵**（:80 → 404，:443 → 403）。2026-12-08 那次 200 走的是**按域名匹配的 443 白名单 vhost**，该 vhost 配置在服务器上手工维护、**不在 Git 仓库内**，故而无法从仓库核对 |
 
-- 端点表在源站层**已显式封堵**，公网路径额外被 webblock 挡一层 → **当前无实际泄露**，P0 不再是"生产风险"。
-- ISSUE #69 声称的「生效的 443 server 在 `nginx.conf` 第 362 行起」**不成立**：`looma-zervi/docker/nginx.conf` 全文只有 **221 行**，无第 362 行；该文件只有 `api.genz.ltd` / `tspace.genz.ltd` 两个域名 vhost，**根本没有 `szbolent.com` 的 vhost**。封堵规则实际在 `scripts/looma-nginx.conf`。
-- 待办 1：在 ISSUE #69 下留言更正两处事实错误（配置文件位置 + 「32 组端点 → 31」），说明 P0 现状为已封堵。
-- 待办 2：确认 `scripts/looma-nginx.conf` 是 106 上**实际加载**的配置（线上跑 `nginx -T` 核对），避免仓库里有一份封堵配置而线上跑的是另一份。
-- 附带风险：`scripts/looma-nginx.conf` 的 80 default_server 只放行 `/v1/` 与 `/health`，但**443 + 未配置 SNI 仍能访问业务接口**（实测 `/v1/jobfair/passport/view` 返回真实业务 JSON，缺参 400）。属设计内 IP 内测通道，非新泄露，但**备案后应收紧**。
+**仍然可读的信息面（2026-12-30 实测，绕开 webblock 直连源站）：**
+
+| 路径 | 源站 :80 | 源站 :443 | 内容 |
+|---|---|---|---|
+| `/v1/endpoints` | 404 | 403 | 端点表 —— 已封堵 |
+| `/v1/compliance/consent/required` | **200 / 1468 B** | **200 / 1468 B** | 13 项 `available_scopes` 完整契约面 |
+| `/v1/payment/plans` | **200 / 1000 B** | — | 商品与价格表 |
+| `/v1/poetry/random?count=1` | **200 / 540 B** | — | 诗词内容 |
+| `/v1/jobfair/passport/view` | 400（缺参） | — | 业务接口可达 |
+| `/v1/ask` | 405（需 POST） | — | 业务接口可达 |
+| `/health` | 200 / 550 B | 200 | **泄露内部构建信息**：`git_commit`、`looma_sha`、`llm_provider`、`qcc_configured`、`rag_privacy_mode` |
+
+> 注：`/health` 暴露 `git_commit` / `looma_sha` / `qcc_configured` 等内部部署细节，属低危但非必要暴露。
+
+**结论与待办：**
+
+- **端点表本体无泄露**，原 P0 的「生产信息泄露」定性**不成立**，可降级为 🟡 并缩小范围。
+- **仍需做的三件事**：
+  1. 在 ISSUE #69 下留言更正上述两处事实错误与 P0 定性，说明端点表本体已封堵、真实残留是 consent/plans/health 这几个次级面。
+  2. 确认 `scripts/looma-nginx.conf` 是 106 上**实际加载**的配置（线上 `nginx -T` 核对）—— 仓库里有封堵配置不等于线上跑的是它。
+  3. 把 **443 的按域名白名单 vhost 纳管进 Git**（当前在服务器上手工维护，无法审计、无法复现、无法防回归）。这是本次复核暴露的**真正工程缺口**。
+- 附带风险：源站 :80 `default_server` 与 :443 vhost 均只按路径放行 `/v1/`、`/health`，**未做来源 IP 限制**。公网任何人只要绕过 webblock（用未配到 EdgeOne 的域名做 SNI）即可读上述接口。**备案放行后 webblock 失效，这条通道会完全敞开** → 建议在备案完成的同时补 IP 白名单或鉴权。
 
 ### 3.2 🟡 C4：网关 `/v1/device-link/*` 显式路由缺失
 
@@ -195,7 +211,7 @@ handleSerialConfig();
 ### 3.8 🟢 跨仓契约门禁保持绿灯
 
 - 完整门禁：`97 checks, 0 failed, 0 repositories skipped`（需显式 `--repo ai-passport=D:/GenzLTDbackup/ai-passport-pilot` 等；脚本默认路径 `D:\GenzLTD\esp\projects\` 在本机不存在）。
-- 开关回归 `3/3`；文档取证断言 `68/68`（2026-12-30 从 54 扩展至 68，新增端点表封堵事实与真实生产拓扑的绑定）。
+- 开关回归 `3/3`；文档取证断言 `73/73`（2026-12-30 从 54 扩展至 73，新增端点表封堵事实、次级信息面与真实生产拓扑的绑定）。
 - 建议：把 3.4 的向量副本补齐后，把 `--require-vectors` 写进 CI 默认开启。
 
 ---
