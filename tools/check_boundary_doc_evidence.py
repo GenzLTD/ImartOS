@@ -6,17 +6,43 @@ a route definition at a specific line, a file that must exist, a file that
 must NOT exist, or a git ref that must exist. The script exits non-zero when
 any assertion drifts, so the document cannot silently rot again.
 
-LOCAL TOOL, NOT A CI GATE. It reads sibling checkouts under the backup disk's
-GenzLTDbackup root, so it only runs on a machine that has that layout. The
-cross-repo contract gate that CI does run is
-tools/check_device_link_contract.py; this one guards the prose of the
-boundary registry, which CI cannot check without the sibling repositories.
+This used to be a LOCAL TOOL: it read sibling checkouts at fixed paths under
+the backup disk's GenzLTDbackup root, so CI could not run it at all. It is
+now split into groups and can run in CI:
+
+  * `doc`        -- needs only this repository and the document text.
+  * `contract-*` -- needs a consumer repo (ai-passport / m5stack / PlanetX).
+  * `cross-*`    -- needs looma-zervi / zervi-rust.
+
+A group whose repositories are not present is skipped and reported, instead
+of being reported as "the document is wrong". `--scope all` (the default)
+stays strict: a missing repository is an error, so a local run can never be
+quietly green because nothing ran.
+
+Repository paths come from `--repo <alias>=<path>`, the same alias spelling
+that tools/check_device_link_contract.py uses.
 
 Usage:
-    python tools/check_boundary_doc_evidence.py
+    python tools/check_boundary_doc_evidence.py                 # full local run
+    python tools/check_boundary_doc_evidence.py --scope doc     # this repo only
+    python tools/check_boundary_doc_evidence.py --scope ci \
+        --repo imartos=. \
+        --repo ai-passport=.contract/ai-passport-pilot \
+        --repo m5=.contract/m5stack-cores3-lite \
+        --repo planetx=.contract/PlanetX-harmony
 """
 from __future__ import annotations
 
+import ast as _ast
+import pathlib
+import re
+import subprocess
+import sys
+
+# The original body lives in _BODY below. It is split into groups by the
+# `#@group <name>` markers; the executor at the bottom of this file parses it,
+# keeps the groups whose repositories are available, and runs the rest.
+_BODY = r'''
 import pathlib
 import re
 import subprocess
@@ -50,16 +76,60 @@ BACKUP = _first_existing(BACKUP_CANDIDATES)
 WORK = _first_existing(WORK_CANDIDATES)
 # ImartOS 可能在日常 clone 区，也可能在备份根目录下的同名 clone（E 盘布局）。
 IMARTOS_ROOT = _first_existing([WORK / "ImartOS", BACKUP / "ImartOS"])
+
+# --- 2026-12-31：仓路径可覆盖 + 依赖可用性（为把本脚本接进 CI）---------------
+# 原来六个仓的路径全是写死的备份盘布局，CI 上根本跑不了。改为「默认走本机
+# 候选路径，--repo alias=path 可覆盖」，alias 与 tools/check_device_link_contract.py
+# 保持同一套说法，避免两个门禁各说各话。
+_REPO_ALIASES = ("imartos", "looma", "zervi", "ai-passport", "m5", "planetx")
+_REPO_PATHS = {
+    "imartos": IMARTOS_ROOT,
+    "looma": BACKUP / "looma-zervi",
+    "zervi": BACKUP / "zervi-rust",
+    "ai-passport": BACKUP / "ai-passport-pilot",
+    "m5": BACKUP / "m5stack-cores3-lite",
+    "planetx": BACKUP / "PlanetX-harmony",
+}
+
+
+def _parse_args():
+    import argparse
+    parser = argparse.ArgumentParser(
+        description="校验边界登记表里每条代码引用是否仍然属实")
+    parser.add_argument("--repo", action="append", default=[], metavar="ALIAS=PATH",
+                        help="覆盖某个仓的路径，可重复。alias: "
+                             + ", ".join(_REPO_ALIASES))
+    parser.add_argument("--scope", choices=("all", "doc", "ci"), default="all",
+                        help="all=全部段，缺依赖即报错（本地全量）；"
+                             "doc=只跑只依赖本仓的断言；"
+                             "ci=缺依赖的段跳过并报出（CI 用）")
+    return parser.parse_args()
+
+
+args = _parse_args()
+for _spec in args.repo:
+    if "=" not in _spec:
+        raise SystemExit(f"--repo 需要 alias=path 形式，收到 {_spec!r}")
+    _alias, _raw = _spec.split("=", 1)
+    if _alias not in _REPO_PATHS:
+        raise SystemExit(f"未知 alias {_alias!r}，可选：{', '.join(_REPO_ALIASES)}")
+    _REPO_PATHS[_alias] = pathlib.Path(_raw)
+
+IMARTOS_ROOT = _REPO_PATHS["imartos"]
 DOC = IMARTOS_ROOT / "docs/device-domain-scenario-boundary.md"
-LOOMA = BACKUP / "looma-zervi/backend/src"
-ZERVI = BACKUP / "zervi-rust/api-gateway"
+LOOMA = _REPO_PATHS["looma"] / "backend/src"
+ZERVI = _REPO_PATHS["zervi"] / "api-gateway"
 JOBFAIR = LOOMA / "api/routes/jobfair_event_routes.py"
 LANDING = LOOMA / "api/routes/jobfair_landing_routes.py"
 APP = LOOMA / "app.py"
 MAIN_RS = ZERVI / "src/main.rs"
-AI = BACKUP / "ai-passport-pilot"
-M5 = BACKUP / "m5stack-cores3-lite"
-PLANETX = BACKUP / "PlanetX-harmony"
+AI = _REPO_PATHS["ai-passport"]
+M5 = _REPO_PATHS["m5"]
+PLANETX = _REPO_PATHS["planetx"]
+
+# 哪些仓真的在盘上。缺仓的段会被执行器整段跳过，而不是把「仓不在」
+# 误报成「文档写错了」。
+_AVAILABLE = {a: p.is_dir() for a, p in _REPO_PATHS.items()}
 
 results: list[tuple[bool, str, str]] = []
 
@@ -87,12 +157,12 @@ def git_ok(repo: pathlib.Path, *args: str) -> bool:
 
 
 doc = DOC.read_text(encoding="utf-8")
+
+#@group cross-looma
+# --- §4 jobfair 签到：五条路由必须在文档所述行号 ---
 jobfair_lines = JOBFAIR.read_text(encoding="utf-8", errors="replace").splitlines()
 landing_lines = LANDING.read_text(encoding="utf-8", errors="replace").splitlines()
 app_lines = APP.read_text(encoding="utf-8", errors="replace").splitlines()
-main_lines = MAIN_RS.read_text(encoding="utf-8", errors="replace").splitlines()
-
-# --- §4 jobfair 签到：五条路由必须在文档所述行号 ---
 for route, doc_line in [
     ("/check-in", 505),
     ("/check-in/visitor", 554),
@@ -115,6 +185,7 @@ check("app.py 挂 jobfair_landing_bp 在 L365",
       any("register_blueprint(jobfair_landing_bp)" in l for l in app_lines[364:365]),
       f"L365={app_lines[364].strip()[:60] if len(app_lines) > 364 else 'n/a'}")
 
+#@group contract-ai-looma
 # --- §4 / §7 jobfair-checkin-v1 契约真源 ---
 contract = AI / "contracts/jobfair-checkin-v1.json"
 check("jobfair-checkin-v1.json 存在于 ai-passport-pilot/contracts/", contract.is_file())
@@ -123,9 +194,11 @@ if contract.is_file():
     check("契约状态为 implemented_deployed", '"implemented_deployed"' in ctext)
     check("契约 owner 标注 looma-zervi", '"owner": "looma-zervi"' in ctext)
 check("looma-zervi/contracts/ 下没有 jobfair-checkin-v1.json（避免第二真源）",
-      not (BACKUP / "looma-zervi/contracts/jobfair-checkin-v1.json").exists())
+      not (_REPO_PATHS["looma"] / "contracts/jobfair-checkin-v1.json").exists())
 
+#@group cross-zervi
 # --- §11 zervi-rust ---
+main_lines = MAIN_RS.read_text(encoding="utf-8", errors="replace").splitlines()
 check("zervi-rust 无显式 /v1/device-link/* 路由（doc 断言 device-link 零命中）",
       not any("device-link" in l for l in main_lines),
       "main.rs 出现 device-link，断言需更新")
@@ -135,6 +208,7 @@ check("zervi-rust jobfair_checkin_page 在 L393",
 check("zervi-rust 存在 static/jobfair-checkin.html",
       (ZERVI / "static/jobfair-checkin.html").is_file())
 
+#@group contract-planetx
 # --- §11 PlanetX：副本必须不存在 ---
 check("PlanetX 没有 docs/device-link-v1.md 副本",
       not (PLANETX / "docs/device-link-v1.md").exists())
@@ -143,10 +217,12 @@ check("PlanetX 没有 docs/device-link-v1.vectors.json 副本",
 check("PlanetX .ets 常量副本在位",
       (PLANETX / "entry/src/main/ets/device-link/DeviceLinkTypes.ets").is_file())
 
+#@group contract-m5
 # --- §11 m5：向量副本不存在（doc 断言门禁只对 ai-passport 校验向量） ---
 check("m5stack 没有向量副本（故门禁不计其 vectors check）",
       not list(M5.glob("**/device-link-v1.vectors.json")))
 
+#@group contract-ai-m5
 # --- §11 固件分支：仍存在且领先 ---
 for repo, branch, expect_ahead in [
     (M5, "feat/softap-provisioning", "1"),
@@ -175,6 +251,7 @@ check("ai-passport-pilot: feat/badge-short-id-provisioning 分支确已从远端
       not git_ok(AI, "rev-parse", "--verify",
                  "origin/feat/badge-short-id-provisioning"))
 
+#@group doc
 # --- 文档内不得残留已证伪的断言 ---
 for bad in [
     "98 checks", "98/98",
@@ -190,6 +267,25 @@ for bad in [
 
 # --- 文档必须声明的关键数字 ---
 check("文档写明门禁 97 checks", "97 checks" in doc or "97/97" in doc)
+
+# --- 2026-12-31：脚本自身的 CI 接入能力（参数化 + 分组执行）---
+# 这个脚本原本是 LOCAL TOOL（六个兄弟仓路径全写死），CI 跑不了。现在它
+# 支持 --repo/--scope，并按 #@group 分组执行：缺仓的组整段跳过并报出，
+# 而不是把「仓不在」误报成「文档写错了」。
+_self_body = pathlib.Path(__file__).read_text(encoding="utf-8", errors="replace")
+check("证据断言脚本支持 --repo / --scope（可接入 CI）",
+      '"--repo"' in _self_body
+      and '"--scope"' in _self_body
+      and "_GROUP_REQUIRES" in _self_body)
+check("证据断言脚本按分组执行，缺仓的组跳过而不是误报为文档写错",
+      "#@group " in _self_body
+      and "_skipped" in _self_body
+      and "skipped groups" in _self_body)
+check("证据断言脚本在缺依赖时不会假绿（--scope all 直接报错退出）",
+      "raise SystemExit(" in _self_body
+      and 'args.scope == "all"' in _self_body)
+check("证据断言脚本仍是盘符无关（备份盘路径只出现在候选列表里）",
+      "BACKUP_CANDIDATES" in _self_body and "_first_existing" in _self_body)
 
 # --- 生产 API 域名口径 ---
 # The production source is api.szobolent.com (CN 106). api.szobolent.com.cn was the
@@ -214,13 +310,16 @@ else:
 # what can still move in the meantime. Every claim in it must stay bound to an
 # on-disk fact, otherwise the next reader inherits stale conclusions.
 REGISTRY = IMARTOS_ROOT / "docs/blocked-items-registry.md"
+reg = REGISTRY.read_text(encoding="utf-8") if REGISTRY.exists() else ""
+#@group doc
 if REGISTRY.exists():
-    reg = REGISTRY.read_text(encoding="utf-8")
 
     check("登记册不含生产域名拼写错误", TYPO_API_HOST not in reg)
     check("登记册使用的生产域名正确",
           reg.count(PRODUCTION_API_HOST) > 0, f"未找到 {PRODUCTION_API_HOST}")
 
+#@group contract-ai-looma
+if REGISTRY.exists():
     # 登记册引用的仓库文件必须真实存在
     for repo, rel in [
         (LOOMA.parents[1], "docs/COMMERCE_ENTITY_DECISION.md"),
@@ -232,10 +331,14 @@ if REGISTRY.exists():
     ]:
         check(f"登记册引用的文件存在：{repo.name}/{rel}", (repo / rel).exists())
 
+#@group doc
+if REGISTRY.exists():
     # 登记册引用的 nginx 配置文件名不得写成仓库里不存在的名字
     check("登记册不含不存在的 nginx 配置文件名",
           "api.szobolent.com.conf" not in reg)
 
+#@group cross-looma
+if REGISTRY.exists():
     # --- 端点表封堵事实（2026-12-30 深度复核后固化）---
     # 封堵规则的真实位置是 scripts/looma-nginx.conf，不在 docker/nginx.conf。
     looma_nginx_conf = LOOMA.parents[1] / "scripts/looma-nginx.conf"
@@ -262,6 +365,8 @@ if REGISTRY.exists():
         check("登记册记录了 docker/nginx.conf 的真实行数",
               str(len(dn_lines)) in reg, f"未记录 {len(dn_lines)}")
 
+#@group doc
+if REGISTRY.exists():
     # 16790 bytes 不是端点表而是 webblock 备案提示页 —— 登记册必须写明更正
     check("登记册已声明 16790 实为备案提示页",
           "备案提示页" in reg)
@@ -270,6 +375,8 @@ if REGISTRY.exists():
     check("登记册声明端点表当前为已封堵状态",
           "已封堵" in reg)
 
+#@group cross-looma
+if REGISTRY.exists():
     # 封堵规则的来源提交必须真实存在且早于 ISSUE #69
     seal_commit = subprocess.run(
         ["git", "-C", str(LOOMA.parents[1]), "log", "--format=%h %ad", "--date=short",
@@ -281,6 +388,8 @@ if REGISTRY.exists():
     check("登记册记录了封堵规则的引入提交",
           "2bb6919" in reg, f"未记录：{seal_commit[:80]}")
 
+#@group doc
+if REGISTRY.exists():
     # 443 按域名白名单 vhost 未纳管 Git —— 登记册必须指出这个工程缺口
     check("登记册指出 443 白名单 vhost 未纳管 Git",
           "不在 Git 仓库内" in reg or "未纳管 Git" in reg)
@@ -290,6 +399,8 @@ if REGISTRY.exists():
     check("登记册记录 /health 暴露构建信息",
           "git_commit" in reg)
 
+#@group cross-looma
+if REGISTRY.exists():
     # --- 2026-12-30 源站修复（looma-zervi commit 8b82589，已部署线上）---
     looma_nginx = LOOMA.parents[1] / "scripts/looma-nginx.conf"
     if looma_nginx.exists():
@@ -310,6 +421,8 @@ if REGISTRY.exists():
         check("looma-nginx.conf 记录了另两台已退租",
               "107" in ln2 and "161" in ln2)
 
+#@group doc
+if REGISTRY.exists():
     check("登记册记录了 443 default_server 漏洞与修复",
           "443 无 default_server" in reg)
     check("登记册记录了 /health 403 与 /healthz 替代口",
@@ -327,6 +440,8 @@ if REGISTRY.exists():
     check("登记册记录线上 5 个 enabled 站点现已全部纳入 Git 纳管",
           "5 个 enabled" in reg and "现已全部纳入 Git 纳管" in reg)
 
+#@group cross-zervi
+if REGISTRY.exists():
     # C4 真缺口：网关确实没有 device-link 路由
     main_rs_text = (ZERVI / "src/main.rs").read_text(encoding="utf-8")
     check("zervi-rust 网关仍无 device-link 路由",
@@ -335,6 +450,8 @@ if REGISTRY.exists():
     check("zervi-rust 网关仍含 jobfair 路由",
           main_rs_text.lower().count("jobfair") > 0)
 
+#@group contract-m5
+if REGISTRY.exists():
     # m5: main 分支不含 SoftAP，只有 softap 分支含 —— 登记册的核心论断
     m5_main = subprocess.run(
         ["git", "-C", str(M5), "show", "origin/main:src/main.cpp"],
@@ -349,6 +466,8 @@ if REGISTRY.exists():
     check("m5 softap 固件配网态跳过 handleSerialConfig（登记册的缺陷论断）",
           "g_provisioningActive" in m5_softap and "handleSerialConfig();" in m5_softap)
 
+#@group doc
+if REGISTRY.exists():
     # 登记册声明的关键数字必须与实际一致
     check("登记册声明门禁 97 checks", "97 checks" in reg)
     check("登记册声明端点表当前大小", "16790" in reg)
@@ -536,8 +655,10 @@ if REGISTRY.exists():
           and len(_e_paths) == 3,
           f"D 盘字面量 {len(_d_paths)} 处、E 盘字面量 {len(_e_paths)} 处")
 
+#@group cross-looma
+if REGISTRY.exists():
     # 站点文件纳管：looma-zervi/scripts/nginx/ 下应有 >= 4 个 .conf
-    nginx_sites = BACKUP / "looma-zervi/scripts/nginx"
+    nginx_sites = _REPO_PATHS["looma"] / "scripts/nginx"
     site_files = sorted(nginx_sites.glob("*.conf")) if nginx_sites.is_dir() else []
     check("looma-zervi 已把站点文件纳入 scripts/nginx/ 纳管",
           len(site_files) >= 4, f"实得 {len(site_files)} 个 .conf")
@@ -557,7 +678,7 @@ if REGISTRY.exists():
             check(f"{site.name} 精确封堵了 /v1/endpoints",
                   "location = /v1/endpoints" in stxt and "deny all;" in stxt)
 
-    deploy_sh = BACKUP / "looma-zervi/scripts/deploy-looma-106.sh"
+    deploy_sh = _REPO_PATHS["looma"] / "scripts/deploy-looma-106.sh"
     if deploy_sh.is_file():
         dtxt = deploy_sh.read_text(encoding="utf-8", errors="replace")
         check("deploy 脚本按目录遍历安装站点文件",
@@ -565,11 +686,13 @@ if REGISTRY.exists():
         check("deploy 脚本对站点文件数有硬校验",
               "site_count" in dtxt and "-ge 4" in dtxt)
 
-    ga = BACKUP / "looma-zervi/.gitattributes"
+    ga = _REPO_PATHS["looma"] / ".gitattributes"
     if ga.is_file():
         check("looma-zervi .gitattributes 覆盖 *.conf 的 LF 归一",
               "*.conf text eol=lf" in ga.read_text(encoding="utf-8", errors="replace"))
 
+#@group contract-m5
+if REGISTRY.exists():
     # M5 固件：后端接入地址可配置 + 明文客户端分支
     m5_main_file = M5 / "src/main.cpp"
     if m5_main_file.is_file():
@@ -676,6 +799,8 @@ if REGISTRY.exists():
         check("M5 固件内 api 域名字节正确（第 7 字节为 b）",
               api_host in m5txt and ("api." + "sz" + "obolent.com") not in m5txt)
 
+#@group contract-all
+if REGISTRY.exists():
     # 向量副本缺失状况：登记册称 m5 / PlanetX 缺副本、ai-passport 有副本
     check("ai-passport 向量副本在位",
           (AI / "tests/vectors/device-link-v1.vectors.json").exists())
@@ -684,7 +809,8 @@ if REGISTRY.exists():
           and not (M5 / "docs/device-link-v1.vectors.json").exists())
     check("PlanetX 向量副本确实缺失",
           not (PLANETX / "docs/device-link-v1.vectors.json").exists())
-else:
+#@group doc
+if not REGISTRY.exists():
     check("阻塞登记册存在", False, f"未找到 {REGISTRY}")
 
 # --- 2026-12-31：§2 / §3 / §4 / §6 / §10 / §11 的牌机-网关角色分层 ---
@@ -726,6 +852,7 @@ check("边界文档 §11 已更正 ai-passport 短号分支现状（能力在 ma
       "已由 PR #34 合入 master" in doc
       and "远端分支随之删除" in doc)
 
+#@group foot
 # --- 汇总 ---
 failed = [r for r in results if not r[0]]
 print(f"{len(results) - len(failed)}/{len(results)} assertions passed")
@@ -733,3 +860,100 @@ for ok, label, detail in results:
     if not ok:
         print(f"FAIL {label}" + (f" | {detail}" if detail else ""))
 sys.exit(1 if failed else 0)
+'''
+
+# ============================================================================
+# Group executor (2026-12-31, added so this script can run in CI).
+#
+# The body above is parsed, split by the `#@group <name>` markers, and run in
+# three passes:
+#
+#   1. header -- argument parsing, the repository registry, the check() helper.
+#   2. body   -- the assertion groups whose repositories are available.
+#   3. foot   -- the summary and the exit code.
+#
+# A group whose repositories are missing is skipped and listed. With
+# `--scope all` a missing repository is a hard error, so a local run can never
+# pass by silently running nothing.
+# ============================================================================
+
+_GROUP_REQUIRES = {
+    "header": (),
+    "doc": (),
+    "cross-looma": ("looma",),
+    "cross-zervi": ("zervi",),
+    "contract-ai-looma": ("ai-passport", "looma"),
+    "contract-planetx": ("planetx",),
+    "contract-m5": ("m5",),
+    "contract-ai-m5": ("ai-passport", "m5"),
+    "contract-all": ("ai-passport", "m5", "planetx"),
+    "foot": (),
+}
+
+_BODY_GROUPS = ("doc", "contract-ai-looma", "contract-planetx", "contract-m5",
+                "contract-ai-m5", "contract-all", "cross-looma", "cross-zervi")
+
+_MARKERS = []
+for _i, _l in enumerate(_BODY.splitlines(), 1):
+    _s = _l.strip()
+    if _s.startswith("#@group "):
+        _MARKERS.append((_i, _s[len("#@group "):].strip()))
+_MARKERS.sort()
+
+
+def _group_for(lineno):
+    _g = "header"
+    for _ln, _name in _MARKERS:
+        if _ln < lineno:
+            _g = _name
+        else:
+            break
+    return _g
+
+
+def _compile(nodes, label):
+    _mod = _ast.Module(body=list(nodes), type_ignores=[])
+    _ast.fix_missing_locations(_mod)
+    return compile(_mod, f"<boundary-evidence:{label}>", "exec")
+
+
+_tree = _ast.parse(_BODY)
+_buckets = {}
+for _node in _tree.body:
+    _buckets.setdefault(_group_for(_node.lineno), []).append(_node)
+
+_ns = globals()
+
+# `from __future__` only binds inside the compilation unit it appears in, so
+# it is executed on its own before the rest.
+_future = [n for n in _tree.body
+           if isinstance(n, _ast.ImportFrom) and n.module == "__future__"]
+_future_ids = {id(n) for n in _future}
+if _future:
+    exec(_compile(_future, "future"), _ns)
+
+exec(_compile([n for n in _buckets.get("header", []) if id(n) not in _future_ids],
+              "header"), _ns)
+
+_allowed = None if args.scope in ("all", "ci") else set(args.scope.split())
+_picked, _skipped = [], []
+for _g in _BODY_GROUPS:
+    if _allowed is not None and _g not in _allowed:
+        continue
+    _missing = [a for a in _GROUP_REQUIRES.get(_g, ()) if not _AVAILABLE.get(a)]
+    if _missing:
+        if args.scope == "all":
+            raise SystemExit(
+                "缺少仓库: " + ", ".join(_missing)
+                + f"（分组 {_g} 需要它们）。本地全量请把兄弟仓 checkout 好；"
+                  "CI 上可用 --scope ci 让缺失的分组跳过。")
+        _skipped.append((_g, _missing))
+        continue
+    _picked.extend(_buckets.get(_g, []))
+
+if _skipped:
+    print("skipped groups (repositories not available): "
+          + ", ".join(f"{g}[{','.join(m)}]" for g, m in _skipped))
+
+exec(_compile(_picked, "body"), _ns)
+exec(_compile(_buckets.get("foot", []), "foot"), _ns)
