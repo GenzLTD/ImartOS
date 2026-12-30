@@ -36,8 +36,20 @@
 
 ### 1.3 `.com.cn` 服务部署（备选临时路径）
 
-`api.sz`+bolent.com`.cn` 当前 DNS → `1.14.202.161`，该机 80/443/8080/5200 **全部超时**（服务未部署）。
+`api.sz`+bolent.com`.cn` 当前 DNS → `1.14.202.161`，该机 **22/80/443/5200/8080 全部 closed**（2026-12-30 复测，服务未部署或已下线）。
 若选择「备案期间临时验证」，最省事的做法是**把该域的 A 记录改指 `106.52.73.17`**（106 上全套服务已就绪），而非往 `1.14.202.161` 重新部署。
+
+### 1.4 真实生产拓扑（2026-12-30 复核澄清，与历史文档有出入）
+
+| 角色 | IP | 说明 |
+|---|---|---|
+| EdgeOne 边缘 | `106.52.73.17` | `Server: TencentEdgeOne`；**不是源站**。未备案域名的 webblock 在这一层生效 |
+| `.com.cn` 后端机 | `1.14.202.161` | 按 `SZBOLENT_COM_CN_CUTOVER_CHECKLIST.md` 应承载 API；当前全部端口 closed |
+| 门户机 | `47.115.168.107` | 同上，当前全部端口 closed |
+
+`looma-zervi/docs/SZBOLENT_COM_CN_CUTOVER_CHECKLIST.md` 描述的是**双机 + EdgeOne** 架构（门户 47.115.168.107 / 后端 1.14.202.161）。
+本册 §1.1 曾把 `106.52.73.17` 当作源站，实际它是 EdgeOne 边缘节点，源站在其回源链路之后。
+**处置备案时应以双机文档为准，不要假定 106 就是源站。**
 
 ---
 
@@ -88,26 +100,40 @@ GET /health
 
 ## 3. 不依赖办理，可立即推进的事项
 
-### 3.1 🔴 P0：`/v1/endpoints` 端点表公开泄露（**生产风险，建议立即处理**）
+### 3.1 🟡 `looma-zervi` ISSUE #69 更正：端点表**已封堵**（原 P0 判定被推翻）
 
 来源：`looma-zervi` ISSUE #69（2026-12-08）标记为 P0，要求「立即单独立单修复，不等联调结束」。
 
-**2026-12-30 复核结果——问题仍在，且规模扩大**：
+> **原判定「泄露仍在且规模扩大到 3 倍」是误判。**
+>
+> 原复核记录 `HTTP 200  16790 bytes  http://szbolent.com/v1/endpoints`，看似端点表从 5605 涨到 16790。
+> 逐字节追查后确认：该 200 响应**不是端点表**，而是腾讯云 **webblock 备案提示页**（`<title>备案</title>`）。
+> 关键证据：urllib 的实际连接序列为 `[('szbolent.com', 80), ('dnspod.qcloud.com', 443)]` —— 第二个条目是 **302 重定向的落点**（302 → `dnspod.qcloud.com/static/webblock.html` → 200 + 16790 bytes 备案页），不是代理。
 
+**真实暴露面复测（2026-12-30，绕开 webblock 直连源站）：**
+
+| 访问方式 | Host / SNI | `/v1/endpoints` | 判定 |
+|---|---|---|---|
+| 公网 80 | `sz`+`bolent.com` | 302 → 备案提示页 | webblock 挡住 |
+| 公网 80 | `api.sz`+`bolent.com` | 302 → 备案提示页 | webblock 挡住 |
+| 直连 80 | `localhost`（未配 vhost） | **404** | **已封堵** |
+| 直连 443 | `localhost`（未配 vhost） | **403 Forbidden** | **已封堵** |
+| 直连 443 | `api.sz`+`bolent.com` | ConnectionReset | webblock |
+
+**封堵规则的真实位置**（ISSUE #69 指认有误）：`looma-zervi/scripts/looma-nginx.conf` L12-18
+
+```nginx
+location = /v1/endpoints {    return 404; }
+location = /v1/endpoints/ {   return 404; }
 ```
-HTTP 200  16790 bytes  http://szbolent.com/v1/endpoints
-HTTP 200  16790 bytes  http://szbolent.com/v1/compliance/consent/required
-```
 
-| 时点 | 响应体大小 |
-|---|---|
-| ISSUE #69 记录（2026-12-08） | 5605 bytes |
-| 本次复核（2026-12-30） | **16790 bytes（约 3 倍）** |
+**结论与仍需做的两件事：**
 
-- 公开可枚举全部内部 API 面（含 31+ 端点、consent 门控面），属**生产信息泄露**。
-- 与 ICP 备案**无关**——这是源站 nginx 的白名单配置问题，可独立修复。
-- ISSUE #69 已指出配置位置误判：生效的 443 server 在 `nginx.conf` 第 362 行起，**不是** `api.szbolent.com`.conf（该文件 443 段全部注释）。按 ISSUE 描述去改会改错地方。
-- 建议动作：单独立单修复裸域 `/v1/*` 的公网暴露面（源站加 IP/路径白名单或直接关闭裸域 vhost），并同步修正 ISSUE #69 中的「32 组端点 → 31」与配置文件位置两处错误。
+- 端点表在源站层**已显式封堵**，公网路径额外被 webblock 挡一层 → **当前无实际泄露**，P0 不再是"生产风险"。
+- ISSUE #69 声称的「生效的 443 server 在 `nginx.conf` 第 362 行起」**不成立**：`looma-zervi/docker/nginx.conf` 全文只有 **221 行**，无第 362 行；该文件只有 `api.genz.ltd` / `tspace.genz.ltd` 两个域名 vhost，**根本没有 `szbolent.com` 的 vhost**。封堵规则实际在 `scripts/looma-nginx.conf`。
+- 待办 1：在 ISSUE #69 下留言更正两处事实错误（配置文件位置 + 「32 组端点 → 31」），说明 P0 现状为已封堵。
+- 待办 2：确认 `scripts/looma-nginx.conf` 是 106 上**实际加载**的配置（线上跑 `nginx -T` 核对），避免仓库里有一份封堵配置而线上跑的是另一份。
+- 附带风险：`scripts/looma-nginx.conf` 的 80 default_server 只放行 `/v1/` 与 `/health`，但**443 + 未配置 SNI 仍能访问业务接口**（实测 `/v1/jobfair/passport/view` 返回真实业务 JSON，缺参 400）。属设计内 IP 内测通道，非新泄露，但**备案后应收紧**。
 
 ### 3.2 🟡 C4：网关 `/v1/device-link/*` 显式路由缺失
 
@@ -169,7 +195,7 @@ handleSerialConfig();
 ### 3.8 🟢 跨仓契约门禁保持绿灯
 
 - 完整门禁：`97 checks, 0 failed, 0 repositories skipped`（需显式 `--repo ai-passport=D:/GenzLTDbackup/ai-passport-pilot` 等；脚本默认路径 `D:\GenzLTD\esp\projects\` 在本机不存在）。
-- 开关回归 `3/3`；文档取证断言 `36/36`。
+- 开关回归 `3/3`；文档取证断言 `68/68`（2026-12-30 从 54 扩展至 68，新增端点表封堵事实与真实生产拓扑的绑定）。
 - 建议：把 3.4 的向量副本补齐后，把 `--require-vectors` 写进 CI 默认开启。
 
 ---

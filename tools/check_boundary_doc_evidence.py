@@ -186,6 +186,8 @@ if REGISTRY.exists():
         (LOOMA.parents[1], "docs/COMMERCE_ENTITY_DECISION.md"),
         (LOOMA.parents[1], "scripts/poetry-theme-acceptance/README.md"),
         (LOOMA.parents[1], "docker/nginx.conf"),
+        (LOOMA.parents[1], "scripts/looma-nginx.conf"),
+        (LOOMA.parents[1], "docs/SZBOLENT_COM_CN_CUTOVER_CHECKLIST.md"),
         (AI, "tools/ntag_card.py"),
     ]:
         check(f"登记册引用的文件存在：{repo.name}/{rel}", (repo / rel).exists())
@@ -193,6 +195,36 @@ if REGISTRY.exists():
     # 登记册引用的 nginx 配置文件名不得写成仓库里不存在的名字
     check("登记册不含不存在的 nginx 配置文件名",
           "api.szobolent.com.conf" not in reg)
+
+    # --- 端点表封堵事实（2026-12-30 深度复核后固化）---
+    # 封堵规则的真实位置是 scripts/looma-nginx.conf，不在 docker/nginx.conf。
+    looma_nginx_conf = LOOMA.parents[1] / "scripts/looma-nginx.conf"
+    check("登记册引用的封堵配置文件存在", looma_nginx_conf.exists())
+    if looma_nginx_conf.exists():
+        ln_text = looma_nginx_conf.read_text(encoding="utf-8")
+        check("scripts/looma-nginx.conf 确实封堵 /v1/endpoints",
+              "location = /v1/endpoints" in ln_text and "return 404;" in ln_text)
+        check("scripts/looma-nginx.conf 确实是 default_server",
+              "default_server" in ln_text)
+
+    # ISSUE #69 声称 docker/nginx.conf 第 362 行起是生效的 443 server —— 该文件仅 221 行。
+    docker_nginx = LOOMA.parents[1] / "docker/nginx.conf"
+    if docker_nginx.exists():
+        dn_lines = docker_nginx.read_text(encoding="utf-8", errors="replace").splitlines()
+        check("docker/nginx.conf 行数少于 362（ISSUE #69 的行号指认不成立）",
+              len(dn_lines) < 362, f"实际 {len(dn_lines)} 行")
+        check("docker/nginx.conf 不含 szbolent 域的 vhost",
+              "szbolent.com" not in docker_nginx.read_text(encoding="utf-8", errors="replace"))
+        check("登记册记录了 docker/nginx.conf 的真实行数",
+              str(len(dn_lines)) in reg, f"未记录 {len(dn_lines)}")
+
+    # 16790 bytes 不是端点表而是 webblock 备案提示页 —— 登记册必须写明更正
+    check("登记册已声明 16790 实为备案提示页",
+          "备案提示页" in reg)
+    check("登记册已声明原 P0 判定被推翻",
+          "误判" in reg)
+    check("登记册声明端点表当前为已封堵状态",
+          "已封堵" in reg)
 
     # C4 真缺口：网关确实没有 device-link 路由
     main_rs_text = (ZERVI / "src/main.rs").read_text(encoding="utf-8")
@@ -220,6 +252,14 @@ if REGISTRY.exists():
     check("登记册声明门禁 97 checks", "97 checks" in reg)
     check("登记册声明端点表当前大小", "16790" in reg)
     check("登记册声明端点表历史大小", "5605" in reg)
+
+    # 真实生产拓扑：106 是 EdgeOne 边缘节点而非源站，双机才是生产架构
+    check("登记册声明 106 是 EdgeOne 边缘节点",
+          "TencentEdgeOne" in reg)
+    check("登记册记录双机后端机 IP",
+          "1.14.202.161" in reg)
+    check("登记册记录门户机 IP",
+          "47.115.168.107" in reg)
 
     # 向量副本缺失状况：登记册称 m5 / PlanetX 缺副本、ai-passport 有副本
     check("ai-passport 向量副本在位",
