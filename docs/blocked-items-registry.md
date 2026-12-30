@@ -478,6 +478,110 @@ TX 缓冲忙，pong 被挤掉；**hub 侧没有 missed-pong 看门狗**，所以
 > 判定为牌侧 `identity_app.c:339-344` 的身份门槛没通过 ⇒ BLE 压根没启动。
 > 要坐实需把那块牌插上本机 USB（当前只有 COM4=hub / COM5=A7K2 / COM6=DEFC）。
 
+### 2.8 ✅ 已修复：取数阻塞 BLE 主循环 + DNS 卡死需人工重启（2026-12-30 22:30–23:00 真机定位）
+
+修完 §2.7 的两个缺陷后真机复测，发现**取数（后端视图）会把 BLE 主循环卡死**，
+进而让刚修好的牌侧 keepalive 再次断档。现场表现与「牌又掉线」完全一样，
+但根因在 WiFi 侧。
+
+**现场证据（COM4 抓包）**
+
+```
+[ 56543] sendRequest(): request type: 'GET'
+[ 63551][E][WiFiGeneric.cpp:1583] hostByName(): DNS Failed for <api 子域>
+[ 63559][D][HTTPClient.cpp:1163] connect(): failed connect to <api 子域>:443
+[ 70620] hostByName(): DNS Failed          ← 每次间隔恰好 7.04 秒
+[ 83100] hostByName(): DNS Failed
+[ 90168] hostByName(): DNS Failed
+[106899][D][HTTPClient.cpp:1163] connect():  connected to <api 子域>:443
+[107486][V][HTTPClient.cpp:1264] handleHeaderResponse(): RX: 'HTTP/1.1 200 OK'
+[gw:0] tx result_show {... "status":"empty","headline":"未找到入场记录" ...}
+```
+
+**三条独立的根因链**
+
+1. **DNS 解析失败一次要 7 秒**（lwIP 自己的重试超时，HTTPClient 的
+   `setTimeout(4000)` 管不到它）。这段时间 Arduino loop 完全停摆 ⇒
+   既发不出牌侧 ping，也处理不了收到的牌侧 ping（RX 数据要先经
+   `rxPending` 排队，等 loop 回来才组帧）⇒ **牌侧 keepalive 断档**。
+2. **`tickPeers()` 一轮里给每块到期的牌各取一次数** ⇒ N 块牌就是 N×7 秒连续阻塞。
+3. **取数失败后还会再打一次 fallback**（同一个 host）⇒ 阻塞时间直接翻倍。
+
+**⇒ 这一条直接反噬 §2.7 的修复**：DNS 卡住时，牌侧连续 3 个 10 秒窗口
+收不到 pong ⇒ `ping_missed` 累到 3 ⇒ 牌自己 FAULT 断链（hci_reason=19）。
+
+**修复（`m5stack-cores3-lite` 下一提交）**
+
+- `httpGet()` **先做 DNS 预解析**：`WiFi.hostByName(host, ip)`。
+  解析不了 = 设备侧 DNS/ARP 状态坏了；解析得了却连不上 = 别的原因，
+  两者分开处理，不再混为一谈
+- **传输层失败（code < 0）不再打 fallback**（同一 host，再打一次只是把阻塞翻倍）；
+  只有 HTTP 层 4xx/5xx（主机是通的）才试 fallback
+- **退避熔断**：后端刚失败过，15 秒窗口内直接下发降级视图，不再连着卡
+- **`tickPeers()` 一轮只给一块牌取数**：先把所有 peer 的 ping 发完，再取一块
+- **WiFi 自愈**：连续 3 次 DNS 解析失败 ⇒ `WiFi.reconnect()` 重建 DHCP 租约。
+  这正是「卡住半小时只有人工重启能解开」的那个状态
+
+**另一个现场坑（不是缺陷，是工具用法）**
+
+用 `esptool.py` 直接复位这块板子会失败：
+`A fatal error occurred: Unable to verify flash chip connection (No serial data received.)`
+—— 它的 ROM stub 通路是坏的。
+本仓库 `platformio.ini` 的 sticks3 环境本来就配了 `upload_flags = --no-stub`。
+⇒ **要复位就用 PlatformIO 烧录**（`pio run -e m5stack-sticks3 -t upload --upload-port COM4`），
+它自带 `--no-stub` + RTS 硬复位。
+
+**重启后的健康度（150 秒观测）**
+
+| 指标 | 卡死时 | 重启后 |
+|---|---|---|
+| DNS 解析失败 | 每次 7 秒超时，连续 5 次 | **0** |
+| 取数失败 | 全部失败 | **0** |
+| HTTP 200 | 0 | **9** |
+| 下发真实视图 | 0（全是 degraded） | **9** |
+| 连接掉线 | — | **0** |
+| 牌 ping / hub 回 pong | — | **30 / 30（100%）** |
+
+⇒ **设备可以卡在「DNS 一直解析失败」的状态里长达半小时**：期间后端明明是好的
+（PC 同域名 200）、PC 也能通，只有重新走 DHCP 才能解开，现场只能靠人工重启。
+这条已做成固件自愈。
+
+> ⚠️ 顺带确认：**M5 与 PC 不在同一 SSID**。PC 连的是 `szpeter_5G`（5 GHz），
+> M5 连的是 `szpeter`（2.4 GHz，ESP32-S3 物理上只能连 2.4 GHz）。
+> 两者同网段（192.168.3.0/24）但不同 SSID，排查网络问题时别把它们当成同一网络。
+
+#### 2.8.1 最终定位：坏掉的只有 DNS 这一层（场地网络问题，非固件缺陷）
+
+逐层排除后收敛得非常干净：
+
+| 层 | 判定 | 证据 |
+|---|---|---|
+| BLE / 牌侧 | ✅ 正常 | ping 30 / pong 30，掉线 0 |
+| WiFi 关联 + DHCP | ✅ 正常 | `STA IP: 192.168.3.109, MASK: 255.255.255.0, GW: 192.168.3.1` |
+| 出站 TCP | ✅ 正常 | `base http://106.52.73.17/healthz` → **200 OK，41ms 建连** |
+| **DNS 解析** | ❌ **全挂** | `hostByName(): DNS Failed`，每次卡 7.04 秒 |
+
+⇒ **路由器（192.168.3.1）的 DNS 不回应这台 M5 的查询**，但回应该 PC 的
+（PC 同域名 200）。PC 与 M5 连的是同一台路由器的两个射频
+（2.4 GHz `b4:a8:98:87:c6:48` / 5 GHz `b4:a8:98:87:c6:41`），
+同网段、不同 SSID，**只有 M5 这台的 DNS 被打不通**。
+
+**现场可用的绕行（已实测）**：把接入地址临时切到**明文 IP**（固件本来就支持）：
+
+```
+base http://106.52.73.17
+```
+
+⇒ 实测 4 次取数全部 **HTTP 200 + 真实业务视图**
+（`"status":"empty","headline":"未找到入场记录"`）、0 降级、0 掉线、0 DNS 失败。
+固件里的**编译期默认值仍是已备案的 HTTPS 域名**，NVS 只是热改项，
+所以现场用完切回即可（`base https://<已备案域名>`），或清 NVS 恢复默认。
+
+**这条同时暴露了一个产品级问题**：现场 WiFi 的 DNS 不靠谱，
+而接入地址写死域名就完全依赖它。⇒ 真要商用，接入地址应该支持
+「域名 + 兜底 IP」或「直接写 IP + Host/SNI」，而不是只有域名一条路。
+（§2.4 的方案矩阵里那条「临时走 80 明文」正好是这个坑的先兆。）
+
 ---
 
 ## 3. 不依赖办理，可立即推进的事项

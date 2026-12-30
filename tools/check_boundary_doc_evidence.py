@@ -418,6 +418,25 @@ if REGISTRY.exists():
           "带 passport 服务 UUID 的设备只有 2 个" in reg
           and "identity_app.c:339-344" in reg
           and "COM4=hub / COM5=A7K2 / COM6=DEFC" in reg)
+    # --- 2026-12-30：取数阻塞 BLE 主循环 + DNS 卡死需人工重启 ---
+    check("登记册记录取数阻塞 BLE 主循环的机理与实测证据",
+          "DNS 解析失败一次要 7 秒" in reg
+          and "hostByName(): DNS Failed" in reg
+          and "tickPeers()" in reg)
+    check("登记册记录 DNS 卡死只能人工重启解开的自愈方案",
+          "WiFi.reconnect()" in reg
+          and "人工重启" in reg
+          and "退避熔断" in reg)
+    check("登记册记录 esptool 需要 --no-stub 才能复位这块板子",
+          "--no-stub" in reg
+          and "Unable to verify flash chip connection" in reg)
+    check("登记册记录 M5 与 PC 不在同一 SSID（2.4G vs 5G）",
+          "szpeter_5G" in reg and "szpeter" in reg)
+    check("登记册记录「坏掉的只有 DNS 这一层」的逐层判定与明文 IP 绕行",
+          "坏掉的只有 DNS 这一层" in reg
+          and "base http://106.52.73.17" in reg
+          and "41ms 建连" in reg
+          and "0 降级" in reg)
 
     # 站点文件纳管：looma-zervi/scripts/nginx/ 下应有 >= 4 个 .conf
     nginx_sites = pathlib.Path(r"D:/GenzLTDbackup/looma-zervi/scripts/nginx")
@@ -538,6 +557,22 @@ if REGISTRY.exists():
               and "sendFrame(peer, out);" in m5txt)
         check("M5 固件 status/targets 可观测候选队列深度",
               "pending=" in m5txt and 'line == "targets"' in m5txt)
+        # --- 2026-12-30：取数是阻塞的，会饿死牌侧 keepalive ---
+        check("M5 固件取数前先做 DNS 预解析（区分 DNS 坏了 vs 连不上）",
+              "WiFi.hostByName(host.c_str(), resolved)" in m5txt
+              and "dns resolve failed host=" in m5txt)
+        check("M5 固件传输层失败不再打 fallback（避免阻塞时间翻倍）",
+              "if (code < 0) return false;" in m5txt)
+        check("M5 固件取数失败有退避熔断",
+              "kFetchFailBackoffMs" in m5txt
+              and "g_lastFetchFailMs" in m5txt)
+        check("M5 固件每轮只给一块牌取数（先发完 ping 再取数）",
+              "int refreshIndex = -1;" in m5txt
+              and "if (refreshIndex >= 0)" in m5txt)
+        check("M5 固件连续 DNS 失败会自愈重建 DHCP",
+              "g_wifiRepairRequested" in m5txt
+              and "WiFi.reconnect()" in m5txt
+              and "kWifiRepairAfterFails" in m5txt)
         # 域名字节必须正确：第 7 字节是 b(0x62)，不是 o(0x6f)
         api_host = bytes.fromhex("6170692e737a626f6c656e742e636f6d").decode("ascii")
         check("M5 固件内 api 域名字节正确（第 7 字节为 b）",
