@@ -210,7 +210,11 @@ if REGISTRY.exists():
     # ISSUE #69 声称 docker/nginx.conf 第 362 行起是生效的 443 server —— 该文件仅 221 行。
     docker_nginx = LOOMA.parents[1] / "docker/nginx.conf"
     if docker_nginx.exists():
-        dn_lines = docker_nginx.read_text(encoding="utf-8", errors="replace").splitlines()
+        dn_bytes = docker_nginx.read_bytes()
+        # 以 git blob 的 wc -l 口径计数（末尾换行不额外计行），与人工核对一致
+        dn_lines = dn_bytes.decode("utf-8", errors="replace").split("\n")
+        if dn_lines and dn_lines[-1] == "":
+            dn_lines = dn_lines[:-1]
         check("docker/nginx.conf 行数少于 362（ISSUE #69 的行号指认不成立）",
               len(dn_lines) < 362, f"实际 {len(dn_lines)} 行")
         check("docker/nginx.conf 不含 szbolent 域的 vhost",
