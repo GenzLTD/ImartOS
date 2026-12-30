@@ -36,7 +36,10 @@ on:
       - "docs/device-link-v1.md"
       - "docs/device-link-v1.vectors.json"
       - "docs/device-link-device-auth.md"
+      - "docs/device-domain-scenario-boundary.md"
+      - "docs/blocked-items-registry.md"
       - "tools/check_device_link_contract.py"
+      - "tools/check_boundary_doc_evidence.py"
       - "entry/src/main/ets/device-link/**"
       - ".github/workflows/device-link-contract.yml"
   schedule:
@@ -124,4 +127,98 @@ jobs:
         with:
           name: device-link-contract-log
           path: contract.log
+          if-no-files-found: ignore
+
+  boundary-doc:
+    name: Boundary registry evidence
+    runs-on: ubuntu-latest
+    env:
+      CONTRACT_READ_TOKEN: ${{ secrets.CONTRACT_READ_TOKEN }}
+    steps:
+      - name: Checkout ImartOS (source of truth)
+        uses: actions/checkout@v4
+        with:
+          # The assertions compare git refs and commit counts, so the history has
+          # to be present -- a shallow clone makes `rev-list --count` wrong.
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Checkout ai-passport-pilot (consumer)
+        uses: actions/checkout@v4
+        with:
+          repository: GenzLTD/ai-passport-pilot
+          ref: master
+          path: .contract/ai-passport-pilot
+          token: ${{ env.CONTRACT_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Checkout m5stack-cores3-lite (consumer)
+        uses: actions/checkout@v4
+        with:
+          repository: GenzLTD/m5stack-cores3-lite
+          ref: main
+          path: .contract/m5stack-cores3-lite
+          token: ${{ env.CONTRACT_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Checkout PlanetX-harmony (consumer)
+        uses: actions/checkout@v4
+        with:
+          repository: GenzLTD/PlanetX-harmony
+          ref: main
+          path: .contract/PlanetX-harmony
+          token: ${{ env.CONTRACT_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      # looma-zervi and zervi-rust are NOT in the CONTRACT_READ_TOKEN grant yet
+      # (it covers ai-passport-pilot / m5stack-cores3-lite / PlanetX-harmony).
+      # The checkouts are therefore best-effort: if they fail, the assertions
+      # that need those two repositories are skipped and reported, and the rest
+      # still run. Granting contents:read on those two repos turns the skip
+      # into a full run with no workflow change.
+      - name: Checkout looma-zervi (optional evidence source)
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          repository: GenzLTD/looma-zervi
+          ref: main
+          path: .contract/looma-zervi
+          token: ${{ env.CONTRACT_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Checkout zervi-rust (optional evidence source)
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          repository: GenzLTD/zervi-rust
+          ref: main
+          path: .contract/zervi-rust
+          token: ${{ env.CONTRACT_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Run boundary registry evidence check
+        run: |
+          set -o pipefail
+          python3 tools/check_boundary_doc_evidence.py --scope ci \
+            --repo imartos=. \
+            --repo ai-passport=.contract/ai-passport-pilot \
+            --repo m5=.contract/m5stack-cores3-lite \
+            --repo planetx=.contract/PlanetX-harmony \
+            --repo looma=.contract/looma-zervi \
+            --repo zervi=.contract/zervi-rust | tee boundary-evidence.log
+
+      - name: Upload boundary evidence log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: boundary-evidence-log
+          path: boundary-evidence.log
           if-no-files-found: ignore

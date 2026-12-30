@@ -16,9 +16,30 @@ from pathlib import Path
 
 CHECKER = Path(__file__).resolve().parent / "check_device_link_contract.py"
 REPO_ROOT = CHECKER.parent.parent
-AI = Path(r"D:/GenzLTDbackup/ai-passport-pilot")
-M5 = Path(r"D:/GenzLTDbackup/m5stack-cores3-lite")
-PLANETX = Path(r"D:/GenzLTDbackup/PlanetX-harmony")
+
+# --- 备份盘盘符会漂移（2026-12-31 实测）----------------------------------------
+# 同一块 232 GB 的 exFAT USB 备份盘，Windows 先分配 D:、重插后又分配 E:。
+# 这里固定写死 D:/GenzLTDbackup 的结果是：换到 E: 布局时 copytree 直接
+# FileNotFoundError，整个回归测试跑不起来。改为「候选列表里取第一个真实存在的」。
+BACKUP_CANDIDATES = [
+    Path(r"D:/servbay-win-kit/GenzLTDbackup"),
+    Path(r"D:/GenzLTDbackup"),
+    Path(r"E:/servbay-win-kit/GenzLTDbackup"),
+    Path(r"E:/GenzLTDbackup"),
+]
+
+
+def _first_existing(candidates):
+    for c in candidates:
+        if c.is_dir():
+            return c
+    return candidates[0]
+
+
+BACKUP = _first_existing(BACKUP_CANDIDATES)
+AI = BACKUP / "ai-passport-pilot"
+M5 = BACKUP / "m5stack-cores3-lite"
+PLANETX = BACKUP / "PlanetX-harmony"
 
 
 def run(*extra: str) -> tuple[int, str]:
