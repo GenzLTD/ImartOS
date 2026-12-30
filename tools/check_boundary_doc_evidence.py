@@ -396,6 +396,28 @@ if REGISTRY.exists():
           "先看 4xx 的正文" in reg
           and "PC 同请求对照" in reg
           and "逐项排除 TLS 层" in reg)
+    # --- 2026-12-30 真机定位：hub 侧两个缺陷（候选单槽覆盖 + 漏回 pong）---
+    check("登记册记录扫描候选单槽覆盖的根因与队列化修复",
+          "单槽" in reg
+          and "候选队列" in reg
+          and "后到的候选覆盖先到的" in reg)
+    check("登记册记录牌侧 40s 定时自杀的机制与实测证据",
+          "ping_missed" in reg
+          and "40109 ms" in reg
+          and "session requested disconnect" in reg
+          and "hci_reason=19" in reg
+          and "Connection Terminated By Local Host" in reg)
+    check("登记册记录 keepalive 协议对称性提醒（双向都得回 pong）",
+          "协议对称性" in reg and "双向" in reg)
+    check("登记册记录 pong 修复后的真机复测数据（100% 应答、零掉线、uptime 不再 40s 一断）",
+          "**100% 应答**" in reg
+          and "每 40s 一次 | **0**" in reg
+          and "431932 ms" in reg
+          and "40 秒定时自杀**已消除**" in reg)
+    check("登记册记录第三块牌不广播的判定与坐实所需动作",
+          "带 passport 服务 UUID 的设备只有 2 个" in reg
+          and "identity_app.c:339-344" in reg
+          and "COM4=hub / COM5=A7K2 / COM6=DEFC" in reg)
 
     # 站点文件纳管：looma-zervi/scripts/nginx/ 下应有 >= 4 个 .conf
     nginx_sites = pathlib.Path(r"D:/GenzLTDbackup/looma-zervi/scripts/nginx")
@@ -488,6 +510,34 @@ if REGISTRY.exists():
               "pollWifiScan();" in m5txt)
         check("M5 固件周期状态日志输出可读 WiFi 状态名而非裸数字",
               'wifiStatusName(WiFi.status())' in m5txt)
+        # --- 2026-12-30：扫描候选不能是单槽变量 ---
+        # 后到的候选会覆盖先到的，而后到的通常正是**已经连着**那块牌
+        # （持续广播、报文最多），新上电的牌于是永远排不上队。
+        check("M5 固件用候选队列而不是单槽变量（后到候选不覆盖先到候选）",
+              "std::deque<std::string> g_pendingTargets;" in m5txt
+              and "g_targetAddress" not in m5txt
+              and "g_scanResult" not in m5txt)
+        on_result_body = ""
+        _m = re.search(r"void onResult\(NimBLEAdvertisedDevice\* device\) override \{(.*?)\n  \}",
+                       m5txt, re.S)
+        if _m:
+            on_result_body = _m.group(1)
+        check("M5 固件扫描回调只入队、不提前停扫描（一轮要收齐所有候选）",
+              "enqueueTarget(address);" in on_result_body
+              and "g_scan->stop()" not in on_result_body)
+        check("M5 固件 loop 从队列逐个取候选去连接",
+              "while (takeTarget(address))" in m5txt
+              and "startPeerConnection(address);" in m5txt)
+        # --- 2026-12-30：牌侧 keepalive 只认 pong ---
+        # 牌每 10s 主动发 ping，ping_missed 只在收到 pong 时清零，
+        # 累到 3 后下一次 tick 判 FAULT 并主动 terminate（hci_reason=19）
+        # ⇒ 漏回 pong 就是每 40s 必然断链一次。真实机 40109ms 实测吻合。
+        check("M5 固件牌通道会回 pong（漏回就是每 40s 定时断链）",
+              'std::strcmp(type, "ping") == 0' in m5txt
+              and 'pong["t"] = "pong";' in m5txt
+              and "sendFrame(peer, out);" in m5txt)
+        check("M5 固件 status/targets 可观测候选队列深度",
+              "pending=" in m5txt and 'line == "targets"' in m5txt)
         # 域名字节必须正确：第 7 字节是 b(0x62)，不是 o(0x6f)
         api_host = bytes.fromhex("6170692e737a626f6c656e742e636f6d").decode("ascii")
         check("M5 固件内 api 域名字节正确（第 7 字节为 b）",

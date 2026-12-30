@@ -362,6 +362,124 @@ Arduino 官方例程把 client 放在全局（或与 HTTPClient 同生命周期�
 
 ---
 
+### 2.7 ✅ 已修复：hub 侧两个「让第三块牌接不进来」的缺陷（2026-12-30 22:00 真机定位）
+
+第三块工牌上电后，hub 一直只显示 `PEERS 2/3`。PC 侧用 bleak 独立扫描确认：
+空中的 `Passport-*` 广播**只有 3 个** —— `Passport-A7K2`、`Passport-DEFC`，
+以及 `Passport-HUB1`（那就是 hub 自己的 peripheral 广播）。
+**第三块牌压根没在发广播**，这是牌侧问题（`ai-passport-pilot/main/identity_app.c:339-344`：
+short_id / entry card 字段无效时直接 `return`，`passport_link_start()` 永远走不到，
+**BLE 根本不启动**）。要确认需把那块牌插上本机 USB 读启动日志。
+
+但顺这条线查下去，在 hub 侧发现了**两个独立缺陷**，每一个都足以让新牌接不进来：
+
+#### (1) 扫描候选是「单槽变量」，后到的候选会覆盖先到的
+
+```cpp
+// 旧代码：每个候选都覆盖，前面的直接丢
+if (isSavedPeerAddress(address)) return;
+g_targetAddress = address;          // ← 单槽：覆盖
+g_scanResult = true;
+if (g_scan != nullptr) g_scan->stop(); // ← 命中第一个就停扫描
+```
+
+两个叠加问题：
+
+1. **后到的候选覆盖先到的** —— NimBLE 扫描回放顺序由地址决定，先来后到不可控。
+2. **命中第一个就停扫描** ⇒ 一轮扫描最多只看得见一块牌。
+
+而后到的候选通常正是**已经连着**那块牌（它在持续广播、报文最多），
+于是新上电的牌永远被覆盖、永远排不上队。
+现场表现就是「只能连上先上电的那几块，后上电的怎么都不行」。
+
+**修复**：单槽变量换成**线程安全的候选队列**（`std::deque` + `std::mutex`；
+扫描回调跑在 NimBLE 主机任务上、loop 跑在 Arduino 任务上，必须加锁）——
+回调只入队（带去重）且不再停扫描；loop 每次取一个候选去连，连接前先 `g_scan->stop()`。
+队列深度用 `status`（`pending=`）与 `targets` 命令可见。
+
+#### (2) hub 漏了给牌回 pong ⇒ 牌每 40 秒必然自杀一次
+
+牌侧 keepalive（`ai-passport-pilot/components/device_link/src/device_link_session.c:389-399`）：
+
+```c
+if ((uint32_t)(now_ms - session->last_ping_ms) < DL_PING_INTERVAL_MS) return;  // 10s
+session->last_ping_ms = now_ms;
+if (session->ping_missed >= DL_PING_MISS_LIMIT) {   // 3
+    set_state(session, DL_STATE_FAULT);             // → ble_gap_terminate(hci_reason=19)
+    return;
+}
+session->ping_missed++;
+send_ping(session);          // 牌**主动**发 ping
+```
+
+`ping_missed` **只在收到 `"pong"` 时清零**（第 353–354 行）。
+而 hub 的 `handleFrame()`（牌通道）里**只有 `"pong"` 分支、没有 `"ping"` 分支** ——
+回 pong 的代码只存在于 **Harmony 通道**（`main.cpp` 的 `handleHarmonyFrame`）。
+⇒ 牌每 10s 发的 keepalive ping 永远得不到应答：
+
+| 时刻（相对连接） | 牌侧 tick | `ping_missed` | 结果 |
+|---|---|---|---|
+| t+10s | tick1 | 1 | 发 ping，hub 不回 |
+| t+20s | tick2 | 2 | 发 ping，hub 不回 |
+| t+30s | tick3 | 3 | 发 ping，hub 不回 |
+| t+40s | tick4 | ≥3 → **FAULT** | **牌主动 terminate 连接** |
+
+**真机日志完全对得上**（COM6 = `Passport-DEFC`，150 秒长时抓取）：
+
+```
+I (131747) passport_link: connected, mtu=247
+W (171856) passport_link: session requested disconnect
+I (171856) NimBLE: GAP procedure initiated: terminate connection; conn_handle=1 hci_reason=19
+I (172149) passport_link: disconnected reason=534
+I (172151) passport_link: advertising as Passport-DEFC with service f037f70b-...
+```
+
+- 连接时刻 131747 → 断链时刻 171856 = **40109 ms**，与模型的 40s 误差 0.1s
+- 两轮断链间隔 129856 → 171856 = **42000 ms**（40.1s 存活 + 1.9s 重连），完全等周期
+- `hci_reason=19` = `BLE_ERR_REM_USER_CONN_TERM`（本地主机主动终止）
+- `reason=534` = `BLE_HS_HCI_ERR(0x16)` = HCI 错误 0x16「Connection Terminated By Local Host」
+  ⇒ **是牌自己掐的链路，不是 hub 掉线**
+
+⇒ 这解释了此前「两块牌反复掉线、但日志里又没有任何异常」的怪现象：
+**不是随机掉线，是每 40 秒一次的定时自杀。**
+
+**修复**：hub 的 `handleFrame()` 补上 `"ping"` 分支，按牌侧协议回
+`{"v":1,"t":"pong","m":"<原 id>","d":{}}`。
+
+> ⚠️ 协议对称性提醒：本协议的 keepalive 是**双向**的 —— hub 每 10s 向牌发 ping
+> （牌会回 pong，hub 收得到），牌也会每 10s 向 hub 发 ping（hub **原本不回**）。
+> 只实现单向就必然踩中对方的看门狗。
+
+**真机复测结论（COM4 + COM5 + COM6，2026-12-30 22:05–22:10）**
+
+烧录后联合抓 240 秒（hub 与两块牌的串口同时抓）：
+
+| 指标 | 修复前 | 修复后（240 秒实测） |
+|---|---|---|
+| 牌侧 keepalive ping 被 hub 收到 | — | **50**（≈2 牌 × 24 轮，完整无缺） |
+| hub 回出的 pong | **0**（分支根本不存在） | **50**（**100% 应答**） |
+| 牌侧主动断链 `session requested disconnect` | 每 40s 一次 | **0** |
+| hub 侧 `cleanup:` 掉线 | 每 40s 一次 | **0** |
+| 牌侧 uptime | 40s 一断 | **431932 ms（7.2 分钟）不断链** |
+
+⇒ 40 秒定时自杀**已消除**，链路稳定。
+
+**残留观察（不致命，已知悉）**：hub→牌方向仍有约 37% 的 ping 收不到 pong
+（240s 内 hub 发 48 次、只收回 30 次 pong）。原因是牌侧在推屏显 notify 时
+TX 缓冲忙，pong 被挤掉；**hub 侧没有 missed-pong 看门狗**，所以不影响连通性，
+而牌侧看门狗只认「自己发的 ping 有没有被回」—— 那一条是 100%。
+若后续要把 hub 侧也做成双向看门狗，需先修牌侧 notify 与 pong 的排队。
+
+> 📌 第三块牌的结论不变：**它不在广播**，不是 hub 的锅。
+> PC 侧深度扫描 25 秒，带 passport 服务 UUID 的设备只有 2 个
+> （`Passport-HUB1`=hub 自己、`Passport-DEFC`）；另外 3 个是无关设备
+> （TI 传感器 + 两个匿名设备）。牌一旦连上 hub 就停止广播（peripheral 规范），
+> 所以「扫不到」≠「没连上」，但**从未见过第三块牌的任何广播**。
+> 判定为牌侧 `identity_app.c:339-344` 的身份门槛没通过 ⇒ BLE 压根没启动。
+> 要坐实需把那块牌插上本机 USB（当前只有 COM4=hub / COM5=A7K2 / COM6=DEFC）。
+
+---
+
 ## 3. 不依赖办理，可立即推进的事项
 
 
