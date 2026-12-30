@@ -167,6 +167,71 @@ if PRODUCTION_API_HOST in doc:
 else:
     check("文档引用生产域名", False, f"未找到 {PRODUCTION_API_HOST}")
 
+# ============================================================================
+# 阻塞登记册 docs/blocked-items-registry.md
+# ============================================================================
+# The registry records what is blocked on an external process (ICP filing) and
+# what can still move in the meantime. Every claim in it must stay bound to an
+# on-disk fact, otherwise the next reader inherits stale conclusions.
+REGISTRY = IMARTOS_ROOT / "docs/blocked-items-registry.md"
+if REGISTRY.exists():
+    reg = REGISTRY.read_text(encoding="utf-8")
+
+    check("登记册不含生产域名拼写错误", TYPO_API_HOST not in reg)
+    check("登记册使用的生产域名正确",
+          reg.count(PRODUCTION_API_HOST) > 0, f"未找到 {PRODUCTION_API_HOST}")
+
+    # 登记册引用的仓库文件必须真实存在
+    for repo, rel in [
+        (LOOMA.parents[1], "docs/COMMERCE_ENTITY_DECISION.md"),
+        (LOOMA.parents[1], "scripts/poetry-theme-acceptance/README.md"),
+        (LOOMA.parents[1], "docker/nginx.conf"),
+        (AI, "tools/ntag_card.py"),
+    ]:
+        check(f"登记册引用的文件存在：{repo.name}/{rel}", (repo / rel).exists())
+
+    # 登记册引用的 nginx 配置文件名不得写成仓库里不存在的名字
+    check("登记册不含不存在的 nginx 配置文件名",
+          "api.szobolent.com.conf" not in reg)
+
+    # C4 真缺口：网关确实没有 device-link 路由
+    main_rs_text = (ZERVI / "src/main.rs").read_text(encoding="utf-8")
+    check("zervi-rust 网关仍无 device-link 路由",
+          main_rs_text.lower().count("device-link") == 0,
+          f"命中 {main_rs_text.lower().count('device-link')} 次")
+    check("zervi-rust 网关仍含 jobfair 路由",
+          main_rs_text.lower().count("jobfair") > 0)
+
+    # m5: main 分支不含 SoftAP，只有 softap 分支含 —— 登记册的核心论断
+    m5_main = subprocess.run(
+        ["git", "-C", str(M5), "show", "origin/main:src/main.cpp"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+    m5_softap = subprocess.run(
+        ["git", "-C", str(M5), "show", "origin/feat/softap-provisioning:src/main.cpp"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+    check("m5 main 分支确实不含 SoftAP 逻辑",
+          "startProvisioningPortal" not in m5_main)
+    check("m5 softap 分支确实含 SoftAP 逻辑",
+          "startProvisioningPortal" in m5_softap)
+    check("m5 softap 固件配网态跳过 handleSerialConfig（登记册的缺陷论断）",
+          "g_provisioningActive" in m5_softap and "handleSerialConfig();" in m5_softap)
+
+    # 登记册声明的关键数字必须与实际一致
+    check("登记册声明门禁 97 checks", "97 checks" in reg)
+    check("登记册声明端点表当前大小", "16790" in reg)
+    check("登记册声明端点表历史大小", "5605" in reg)
+
+    # 向量副本缺失状况：登记册称 m5 / PlanetX 缺副本、ai-passport 有副本
+    check("ai-passport 向量副本在位",
+          (AI / "tests/vectors/device-link-v1.vectors.json").exists())
+    check("m5 向量副本确实缺失",
+          not (M5 / "tests/vectors/device-link-v1.vectors.json").exists()
+          and not (M5 / "docs/device-link-v1.vectors.json").exists())
+    check("PlanetX 向量副本确实缺失",
+          not (PLANETX / "docs/device-link-v1.vectors.json").exists())
+else:
+    check("阻塞登记册存在", False, f"未找到 {REGISTRY}")
+
 # --- 汇总 ---
 failed = [r for r in results if not r[0]]
 print(f"{len(results) - len(failed)}/{len(results)} assertions passed")
