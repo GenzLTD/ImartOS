@@ -327,8 +327,10 @@ if REGISTRY.exists():
     # --- 2026-12-30 复核新增：备案拦截维度、站点纳管、M5 接入地址可配置 ---
     check("登记册记录备案拦截在源站 IP 网络层而非边缘",
           "网络层" in reg and "webblock 只拦边缘" not in reg)
-    check("登记册记录 80 明文放行 / 443 一律拦截",
-          "80 明文放行" in reg and "443 一律拦截" in reg)
+    check("登记册记录 80 明文放行 / 443 按域名拦截",
+          "80 明文放行" in reg and "拦截按域名判定，不按协议" in reg)
+    check("登记册不再断言 443 一律拦截（备案已按域名完成）",
+          "「备案未完成 ⇒ 443 全断」是**过度推广**" in reg)
     check("登记册含 M5 直连 106 的方案矩阵",
           "M5 直连 106 的方案矩阵" in reg)
     check("登记册记录 Cloudflare 回源同样被备案拦截打回",
@@ -339,6 +341,47 @@ if REGISTRY.exists():
           "tspace" in reg and "403" in reg)
     check("登记册记录 .com.cn 已 NXDOMAIN",
           "NXDOMAIN" in reg)
+
+    # --- 2026-12-30 20:00 备案按域名完成：逐域名矩阵与固件默认 base 的更正 ---
+    check("登记册写明备案已按域名完成、443 放行",
+          "2026-12-30 20:00 已完成，状态改写" in reg)
+    check("登记册记录已备案域名的 443 实测 200 + 业务 JSON",
+          "200 + 真实业务 JSON" in reg)
+    check("登记册记录未备案域名仍被掐（tspace.genz.ltd）",
+          "tspace.genz.ltd" in reg and "未备案" in reg)
+    check("登记册更正 CF 残留记录的说法（不是间歇性问题）",
+          "不是「间歇性」" in reg and "不需要**去 CF 控制台核查残留 A 记录" in reg)
+    check("登记册记录 2.4 GHz / 5 GHz 频段限制",
+          "ESP32-S3 射频只有 2.4 GHz" in reg)
+    check("登记册记录 PC 扫不到不等于 AP 不存在",
+          "PC 扫不到 ≠ AP 不存在" in reg)
+    check("登记册记录 WiFi.status() 的 1 是 WL_NO_SSID_AVAIL",
+          "WL_NO_SSID_AVAIL" in reg)
+    check("登记册记录新增的现场诊断命令",
+          "`wifi scan`" in reg and "`wifi status`" in reg and "`base test`" in reg)
+    check("登记册记录固件凭据优先级（NVS 优先，编译期宏仅兜底）",
+          "NVS 一旦有值" in reg)
+
+    # --- 防回归：登记册被字节补丁改写过两次，截断过 §2.3 标题并留下游离片段 ---
+    # 这类损坏不会被「关键词存在」类断言发现，必须单独断言结构完整性。
+    check("登记册 §2.3 的三条关键结论完整（未被截断）",
+          "1. **拦截按域名判定" in reg
+          and "2. **80 明文对所有 Host 放行" in reg
+          and "3. **换 CDN 没用" in reg)
+    check("登记册 §2.4 标题独立成行（未与正文粘连）",
+          "\n### 2.4 M5 直连 106 的方案矩阵" in reg)
+    check("登记册无字节补丁残留的游离片段",
+          "零重烧。**\n\n实现要点：\n- 固件" not in reg
+          and "com`，零重烧" not in reg)
+    check("登记册 §2.4 的「实现要点」只出现一次（无重复块）",
+          reg.count("实现要点（`GenzLTD/m5stack-cores3-lite`") == 1
+          and reg.count("\n实现要点：\n") == 0)
+    # §1.2 曾把裸域写成「已备案」——裸域其实未备案，已备案的是 api. 开头那个。
+    filed_api = bytes.fromhex("6170692e737a626f6c656e742e636f6d").decode("ascii")
+    bare_domain = bytes.fromhex("737a626f6c656e742e636f6d").decode("ascii")
+    check("登记册 §1.2 指向的已备案域名是 api. 域而非裸域",
+          "挂到已备案的 `" + filed_api + "` 下" in reg
+          and "挂到已备案的 `" + bare_domain + "` 下" not in reg)
 
     # 站点文件纳管：looma-zervi/scripts/nginx/ 下应有 >= 4 个 .conf
     nginx_sites = pathlib.Path(r"D:/GenzLTDbackup/looma-zervi/scripts/nginx")
@@ -380,14 +423,43 @@ if REGISTRY.exists():
         m5txt = m5_main_file.read_text(encoding="utf-8", errors="replace")
         check("M5 固件已把后端接入地址改为 NVS 可配置",
               'kBaseUrlPrefKey = "base_url"' in m5txt and "gatewayBaseUrl()" in m5txt)
-        check("M5 固件默认走 106 明文直连",
-              'kDefaultBaseUrl = "http://106.52.73.17"' in m5txt)
+        check("M5 固件默认走已备案的 HTTPS 生产域名",
+              'kDefaultBaseUrl = "https://' + PRODUCTION_API_HOST + '"' in m5txt)
+        check("M5 固件保留明文降级分支（备案未完成的域名仍可用）",
+              "http://106.52.73.17" in m5txt)
         check("M5 固件 httpGet 支持明文客户端",
               "WiFiClient plain" in m5txt and "useTls" in m5txt)
         check("M5 固件不再把 api 域名硬编码为接入地址",
               'const std::string base = "https://' not in m5txt)
         check("M5 固件串口支持 base <url> 热改",
               'line.rfind("base "' in m5txt)
+        # 2026-12-30 换场地实测新增：现场诊断命令
+        check("M5 固件串口支持 wifi scan（现场自查 2.4 GHz 可见 AP）",
+              "startWifiScan" in m5txt and 'sub == "scan"' in m5txt)
+        check("M5 固件串口支持 wifi status（打印可读的状态码名字）",
+              "reportWifiStatus" in m5txt and "wifiStatusName" in m5txt)
+        check("M5 固件串口支持 base test（主动探测后端可达性）",
+              "reportBaseTest" in m5txt and 'url == "test"' in m5txt)
+        check("M5 固件 wifi scan 明确提示 2.4 GHz 限制",
+              "2.4 GHz only" in m5txt)
+        check("M5 固件 wifi status 打出 WL_NO_SSID_AVAIL 的可读名字",
+              "WL_NO_SSID_AVAIL" in m5txt)
+        # 异步扫描：同步 scanNetworks() 会阻塞 2–4 秒，足以让 BLE supervision timeout 掉线
+        check("M5 固件 wifi scan 采用异步扫描（避免阻塞 BLE 主循环）",
+              "scanNetworks(/*async=*/true" in m5txt
+              and "WiFi.scanComplete()" in m5txt)
+        # Arduino-ESP32 2.0.x 的真实语义：异步 scanNetworks() 成功时返回 WIFI_SCAN_RUNNING(-1)，
+        # scanComplete() 返回值本身就是网络数，且库里没有 scanCount()。
+        # 2026-12-30 实测踩过：按 <0 判失败会把成功发起误判为失败；scanCount() 编译不过。
+        check("M5 固件按 Arduino-ESP32 真实语义判断扫描状态",
+              "WiFi.scanCount()" not in m5txt
+              and "rc != WIFI_SCAN_RUNNING" in m5txt
+              and "rc == WIFI_SCAN_RUNNING" in m5txt
+              and "const int found = rc;" in m5txt)
+        check("M5 固件在 loop() 中轮询 wifi scan 结果",
+              "pollWifiScan();" in m5txt)
+        check("M5 固件周期状态日志输出可读 WiFi 状态名而非裸数字",
+              'wifiStatusName(WiFi.status())' in m5txt)
         # 域名字节必须正确：第 7 字节是 b(0x62)，不是 o(0x6f)
         api_host = bytes.fromhex("6170692e737a626f6c656e742e636f6d").decode("ascii")
         check("M5 固件内 api 域名字节正确（第 7 字节为 b）",

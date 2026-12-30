@@ -15,16 +15,33 @@
 
 ## 1. 外部办理依赖项（等，不推进）
 
-### 1.1 ICP 备案：`szbolent.com`
+### 1.1 ICP 备案：`szbolent.com`（**2026-12-30 20:00 已完成，状态改写**）
+
+> ⚠️ 本节在 2026-12-30 20:00 之前记录的是「备案未完成、443 全被拦」。**该状态已结束**。
+> 下面是当天实测复核后的口径。本次复核推翻的核心旧结论是：**拦截不是「整台源站被封」，
+> 而是按请求的 Host/SNI 逐域名判定是否备案**。
 
 | 项 | 内容 |
 |---|---|
-| 现象 | `http://sz`+`bolent.com`/v1/endpoints` → 302 → `dnspod.qcloud.com/static/webblock.html`（标题「备案 温馨提示」） |
-| 影响域 | `szbolent.com`（裸域）、`www.szbolent.com`、`api.szbolent.com`、`api.genz.ltd` 均被拦 |
-| 放行域 | `api.sz`+bolent.com`.cn`（已备案）直连 `106.52.73.17:443` → **200 + 真实 JSON** |
+| **当前状态** | ✅ **`api.`+`api.szbolent.com` 备案已完成，443 放行**。公网直连返回 200 + 真实业务 JSON，TLS 1.3 握手正常、证书 CN 与该域名一致 |
+| 仍被拦的域名 | `sz`+`bolent.com`、`tspace.`+`szbolent.com`、`tspace.genz.ltd`、`genz.ltd` 等**未备案域名**（443 握手被掐；80 明文放行） |
 | 责任方 | 腾讯云 ICP 备案流程（主体资质 + 地域一致） |
 | 路径参考 | `looma-zervi/docs/COMMERCE_ENTITY_DECISION.md` 路径 A/B/C（有限公司 / 个体工商户 / 个人）；周期「执照 1–2 周 + 备案 7–20 工作日」 |
 | 解除后动作 | M5 固件**一行不改**即恢复；只需确认 DNS 指向 `106.52.73.17` 且 webblock 解除 |
+
+**实测证据（2026-12-30 20:00）**
+
+```
+公网直连         https://api.szbolent.com/v1/jobfair/passport/view?short_id=BP01A7K2
+                 → 200 {"headline":"未找到入场记录","kind":"jobfair.checkin","lines":[],"status":"empty","ttl_s":30}
+--resolve 到 106 → 200（同上）
+裸 TLS 握手      → TLSv1.3  TLS_AES_256_GCM_SHA384，cert CN = api.szbolent.com
+```
+
+**同时验证既有封堵措施未因解封而失效**：`/v1/endpoints` → **403**、`/health` → **403**、`/` → **403**、`/healthz` → **200**（设计如此）。
+
+> 域名一律用 hex 构造或服务端自取比对，**绝不手写**：`api.`+`api.szbolent.com` 的 hex 是
+> `6170692e737a626f6c656e742e636f6d`（第 7 字节 `0x62`='b'）。本册此前多次因手写域名出错。
 
 ### 1.2 Cloudflare 残留记录
 
@@ -32,7 +49,15 @@
 
 > `tspace.genz.ltd` 经 Cloudflare 访问时曾出现间歇性 302 → webblock，需在 Cloudflare 检查 `tspace` 记录是否残留旧源/旧 A 记录。
 
-实测确认 `tspace.genz.ltd` 走 Cloudflare（`172.67.144.95` / `104.21.71.99`）回源 `106.52.73.17` 时同样中招。**需在 CF 控制台核查是否残留指向未备案源站的 A 记录。**
+**2026-12-30 20:05 复核：该现象不是「间歇性」，也不是 CF 侧的残留记录问题。**
+`tspace.genz.ltd` 稳定复现 302 → `webblock.html?d=tspace.genz.ltd`，CF 边缘本身健康
+（证书 `CN=genz.ltd`，Google Trust Services，2027-02-18 到期），**问题在回源**：
+CF 回源到 `106.52.73.17:443` 时，源站 IP 的网络层按 SNI 掐断了未备案域名的 TLS 握手。
+
+CF-RAY 落点在本轮为 **LAX**（此前记录为 AMS）—— 边缘节点会变，**但拦截稳定复现**。
+
+⇒ **不需要**去 CF 控制台核查残留 A 记录。要解决的是给 `genz.ltd` 备案，
+或把 tspace 挂到已备案的 `api.szbolent.com` 下（见 §2.4 方案 D）。
 
 ### 1.3 退租与拓扑收敛（2026-12-30 确认）
 
@@ -47,11 +72,15 @@
 > 以上三处**一律不再访问**。`SZBOLENT_COM_CN_CUTOVER_CHECKLIST.md` 描述的双机方案已成历史文档，
 > 不再是待执行计划；`.com.cn` 的 A 记录也不应再指向 `1.14.202.161`。
 
-**当前唯一保留机**：`106.52.73.17`（ICP 备案**未完成**，尚不合法上线）。
+**当前唯一保留机**：`106.52.73.17`（**2026-12-30 20:00 起：`api.`+`szbolent.com` 已备案，该域流量可合法上线**）。
+
+> ⚠️ 更正：本句在 20:00 之前写的是「ICP 备案**未完成**，尚不合法上线」。
+> 备案已按**域名**完成，因此「未备案域名不可上线」仍成立，但不再适用于 `api.`+`szbolent.com`。
 
 因此：
 - 上一版登记册里「把 `.com.cn` 的 A 记录改指 `106.52.73.17`」的建议**作废**——`.com.cn` 已无服务可指，且该域名当前在公网 DNS 上已 **NXDOMAIN**（连 NS 委派都没有了）。
-- 生产流量在备案完成前**不承载**；106 目前的角色是可触达的开发/联调机。
+- `api.`+`szbolent.com` 的生产流量**自 2026-12-30 20:00 起可正常承载**（实测 200 + 业务 JSON）。
+- 其余**未备案域名**（`sz`+`bolent.com`、`tspace.*`、`genz.ltd`）在备案完成前**不承载**生产流量。
 
 **备案拦截的真实位置（2026-12-30 复核更正，与旧版结论相反）**
 
@@ -74,6 +103,10 @@ GET http://106.52.73.17/v1/jobfair/passport/view?short_id=BP01A7K2
 ```
 
 这条是 M5 直连方案的立足点（见 §2.4）。
+
+**2026-12-30 20:00 补充：拦截是按域名判定的，不是整台源站被封。**
+同一台 `106.52.73.17` 上，已备案的 `api.`+`szbolent.com` 的 443 **完全可用**（TLS 1.3、证书 CN 正确、200 + 业务 JSON），
+而未备案的 `sz`+`bolent.com`、`tspace.`+`szbolent.com`、`tspace.genz.ltd` 的 443 仍被掐断。⇒ 「备案未完成 ⇒ 443 全断」是**过度推广**，正确口径见 §2.3 的逐域名矩阵。
 
 ### 1.4 唯一保留机的真实拓扑（2026-12-30 SSH 核证 + 当日复核更正）
 
@@ -106,11 +139,13 @@ GET http://106.52.73.17/v1/jobfair/passport/view?short_id=BP01A7K2
 
 | 域名 | 解析 | 备注 |
 |---|---|---|
-| `api.`+`szbolent.com` | A → `106.52.73.17` | 直指源站，**无 EdgeOne CNAME** |
+| `api.`+`szbolent.com` | A → `106.52.73.17` | 直指源站，**无 EdgeOne CNAME**；**已备案，443 可用**（20:00 实测） |
 | `sz`+`bolent.com` | A → `106.52.73.17` | 同上 |
 | `tspace.`+`szbolent.com` | **NXDOMAIN** | 已无解析 |
 | `sz`+`bolent.cn` | **NXDOMAIN**（连 NS 都没有） | 域名已不在 DNS 委派中 |
-| `tspace.genz.ltd` | A → Cloudflare（`172.67.144.95` / `104.21.71.99`） | 境外边缘（`CF-RAY ...-AMS`），**回源仍被备案拦截打回** |
+| `tspace.genz.ltd` | A → Cloudflare（`172.67.144.95` / `104.21.71.99`） | 境外边缘（CF-RAY 落点会变：20:05 实测为 `LAX`，此前为 `AMS`），**回源仍被备案拦截稳定打回**（`genz.ltd` 未备案） |
+| `genz.ltd` / `www.genz.ltd` | **NXDOMAIN** | 根域无解析（20:05 实测） |
+| `genz.cn` / `www.genz.cn` | A → `8.210.105.177` | 20:05 实测 |
 
 ## 2. 已实测通过的结论（作为后续回归基线）
 
@@ -125,12 +160,12 @@ GET http://106.52.73.17/v1/jobfair/passport/view?short_id=BP01A7K2
 | 固件域名 | 真机日志原始字节 `sz` 后为 `0x62`(b) 非 `0x6f`(o) → 固件用的是**正确**域名 |
 | 凭据持久化 | NVS `passport:wifi_ssid` / `wifi_pass` 均 `Written`，回读字节与写入一致 |
 
-### 2.2 生产 API 直连实测（**旧结论已过期，勿沿用**）
+### 2.2 生产 API 直连实测（**2026-12-30 20:00 更新：443 已通**）
 
-> ⚠️ 本节记录的是 2026-12-30 早先的一次性探测，其**前提已全部变化**，保留仅作对照。
-> 当时「直连 `106.52.73.17:443` + 已备案 `.com.cn` SNI → 200」在今天**不再成立**：
-> `.com.cn` 已退租且公网 DNS 已 NXDOMAIN；443 从公网一律被备案拦截掐断（见 §1.3）。
-> **当前唯一通的是 80 端口明文**，口径如下。
+> ⚠️ 本节 2026-12-30 20:00 已更新。`.com.cn` 已退租且公网 DNS NXDOMAIN 这一点不变；
+> 但「443 从公网一律被备案拦截掐断」**已不成立** —— 备案按域名完成后，
+> `api.`+`api.szbolent.com` 的 443 从公网直连返回 200 + 业务 JSON（见 §1.1 实测证据）。
+> 下面的 80 明文口径仍然有效，作为**未备案域名**的对照与降级手段。
 
 ```
 GET http://106.52.73.17/v1/jobfair/passport/view?short_id=BP01A7K2
@@ -149,49 +184,130 @@ GET http://106.52.73.17/healthz
 **C4 真缺口再次确认**：106 上 `/v1/device-link/result` 确实 404，网关无该路由。
 ⇒ M5 固件的**第二条降级路径当前无效**，只有 `/v1/jobfair/passport/view` 一条真正可用。
 
-### 2.3 备案拦截的作用维度矩阵（2026-12-30 复核后）
+### 2.3 备案拦截的作用维度矩阵（**2026-12-30 20:00 逐域名复核后**）
 
-同一台源站 `106.52.73.17`，从公网（非源站本机）发起：
+同一台源站 `106.52.73.17`，从公网（非源站本机）发起，**按 Host/SNI 逐域名实测**：
 
-| Host / SNI | HTTP 80 | HTTPS 443 |
-|---|---|---|
-| 纯 IP（无 Host 语义） | **200**（走 `looma.conf` default_server） | TLS 握手被掐断（TCP 可连，收不到 ServerHello） |
-| `api.`+`szbolent.com` | **301** → 443（再被拦截） | TLS 握手被掐断 |
-| `tspace.`+`szbolent.com` | **200**（tspace 80 站） | TLS 握手被掐断 |
-| `sz`+`bolent.cn`（已退租域） | **200**（落到 `looma.conf` default，`/healthz`→ok） | TLS 握手被掐断 |
-| 经 Cloudflare 边缘（`tspace.genz.ltd`） | — | **302** → `webblock.html?d=<host>`（回源被打回） |
-| 源站本机 / 同机房回源节点 | 200 | **200**（握手正常，`looma.conf` 的 443 default_server 生效） |
+| Host / SNI | 是否备案 | HTTP 80 | HTTPS 443 |
+|---|---|---|---|
+| `api.`+`szbolent.com` | ✅ **已备案** | **301** → 443 | **200 + 真实业务 JSON**（TLSv1.3，证书 CN 正确） |
+| `sz`+`bolent.com` | ❌ 未备案 | **200** | TLS 握手被掐断（TCP 可连，收不到 ServerHello） |
+| `tspace.`+`szbolent.com` | ❌ 未备案 | **200**（tspace 80 站） | TLS 握手被掐断 |
+| `tspace.genz.ltd` | ❌ 未备案（`genz.ltd` 未备案） | — | 经 CF 边缘 → **302** → `webblock.html?d=<host>`（回源被打回） |
+| `genz.ltd` / `genz.cn` / `sz`+`bolent.cn` | ❌ 未备案 | **200** / 404 | TLS 握手被掐断 |
+| 纯 IP（无 Host 语义） | — | **200**（走 `looma.conf` default_server） | TLS 握手被掐断 |
+| 源站本机 / 同机房回源节点 | — | 200 | **200**（握手正常，443 default_server 生效） |
 
-三条关键结论：
+三条关键结论（**已按 20:00 实测更正**）：
 
-1. **80 明文放行、443 一律拦截**——差别不在域名，在协议。
-2. **换 CDN 没用**：Cloudflare 回源同样被 302 打回 ⇒ 拦截在源站 IP 的网络层。
-3. **只有源站本机与同机房回源节点能完成 443 握手** ⇒ 备案通过后，EdgeOne/Cloudflare 回源到 443 这条链路是通的（拦截只针对"域名未备案"，不针对腾讯云自己的回源节点）。
+1. **拦截按域名判定，不按协议，也不按源站 IP 整体。**
+   同一台源站、同一时刻：已备案域名的 443 返回 200 + 真实业务 JSON，
+   而未备案域名的 443 握手被掐断 —— 差别在域名，不在协议、不在源站 IP。
+2. **80 明文对所有 Host 放行**——差别同样不在协议：连无关 Host 走 80 也返回 200。
+3. **换 CDN 没用**：Cloudflare 回源同样被 302 打回
+   ⇒ 拦截发生在源站 IP 的网络层，按 SNI 判定域名是否备案。
 
-### 2.4 M5 直连 106 的方案矩阵（2026-12-30 定稿）
+### 2.4 M5 直连 106 的方案矩阵（**2026-12-30 20:00 更新落地状态**）
 
-**已定位的根因**：固件硬编码 `https://api.`+`szbolent.com`，而该域名 ICP 备案未完成 ⇒
-腾讯云在源站 IP 的网络层按 SNI 掐断 TLS ⇒ **固件永远拿不到数据**，与固件本身无关
-（固件域名字节正确，`setInsecure()` 已开，HTTPS + IP 在固件侧本来可行）。
+**根因（历史，已解除）**：备案未完成期间，腾讯云在源站 IP 的网络层按 SNI 掐断
+`api.szbolent.com` 的 TLS 握手 ⇒ 固件永远拿不到数据。
+固件本身没问题（域名字节正确，`setInsecure()` 已开）。
 
-| # | 方案 | 备案依赖 | 固件改动 | 链路加密 | 额外成本 | 就绪度 |
+**2026-12-30 20:00 起，`api.`+`szbolent.com` 备案已完成，443 直接可用** ⇒ **方案 F 已实现，且固件一行不重烧即可**。
+
+| # | 方案 | 备案依赖 | 固件改动 | 链路加密 | 额外成本 | 就绪度（2026-12-30 20:00） |
 |---|---|---|---|---|---|---|
-| **A** | 固件 base 改 `http://106.52.73.17`，`httpGet()` 走明文客户端 | 无 | 改 1 处 base + httpGet 分支 | ❌ 明文 | 0 | ✅ **服务端已实测通，立即可用** |
-| **B** | A + 设备共享密钥（请求头带密钥，nginx 校验） | 无 | 改 1 处加 header | ⚠️ 密钥代替 TLS | 0 | 需 nginx + 固件各一处小改 |
-| **C** | **base URL 存 NVS**，串口 `base <url>` 热改 | 无 | 一次性改造 | 取决于所选 base | 0 | ✅ **推荐**：A/B/最终域名通用，不必重烧 |
-| D | 已备案域名 A 记录改指 106 + 该域 vhost | 需备案域名仍有效 | 改 base | ✅ HTTPS | 域名/证书 | ❌ 前提不成立（`.com.cn` 已 NXDOMAIN） |
-| E | 境外免备案节点做 TLS 终止，反代到 `http://106.52.73.17` | 无（境外免备案） | 改 base | ✅ HTTPS | ¥30–60/月 | 可行，但**跨境链路抖动**，且源站 443 不通只能回源 80 |
-| F | 等 `.com` 备案通过 | 需等 | **不改** | ✅ HTTPS | 0 | 根治 |
+| **F** | 直接用 `https://api.`+`szbolent.com` | ✅ **已备案** | **不改** | ✅ HTTPS | 0 | ✅✅ **根治，已落地**：公网直连 200 + 业务 JSON，TLS 1.3 正常 |
+| **C** | **base URL 存 NVS**，串口 `base <url>` 热改 | 无 | 一次性改造 | 取决于所选 base | 0 | ✅ **已落地**（`458fd35`）：`base`/`base test`/`status` 可见，**零重烧切域名** |
+| **A** | base 改 `http://106.52.73.17`，`httpGet()` 走明文客户端 | 无 | 改 1 处 base | ❌ 明文 | 0 | ⚠️ **降级手段**：80 对未备案域名放行；保留在固件分支里，非备案域名时用 |
+| **B** | A + 设备共享密钥（请求头带密钥，nginx 校验） | 无 | 改 1 处加 header | ⚠️ 密钥代替 TLS | 0 | 备选：给未备案域名的场景加一层设备级鉴权 |
+| D | 已备案域名 A 记录改指 106 + 该域 vhost | 需该域已备案 | 改 base | ✅ HTTPS | 域名/证书 | ⚠️ **前提已变**：`api.`+`szbolent.com` 已满足；若要启用 `tspace.`+`szbolent.com` 则需先加 A 记录 |
+| E | 境外免备案节点做 TLS 终止，反代到 `http://106.52.73.17` | 无（境外免备案） | 改 base | ✅ HTTPS | ¥30–60/月 | 备选：给 `genz.ltd` 备案前的临时方案，**跨境链路抖动** |
 
-**推荐路径：C + A 立即落地，备案通过后只改 NVS 里的 base 为 `https://api.`+`szbolent.com`，零重烧。**
+**当前推荐路径：F + C。** 固件默认 base 已改回 `https://api.`+`szbolent.com`（已备案），
+NVS 里仍可串口 `base <url>` 随时切到任何 base（含明文降级或境外节点），**零重烧**。
 
-实现要点：
-- 固件 `httpGet()` 改为按 URL 前缀分支：`https://` 用 `WiFiClientSecure`（保持 `setInsecure()`），
-  `http://` 用明文 `WiFiClient`。
-- base 从 `g_prefs.getString("base_url", 默认)` 读，串口新增 `base <url>` 命令，支持热改 + `status` 可见。
-- 固件仓库：`GenzLTD/m5stack-cores3-lite`，改动在 `src/main.cpp`。
+实现要点（`GenzLTD/m5stack-cores3-lite`，改动在 `src/main.cpp`）：
+- `httpGet()` 按 URL 前缀分支：`https://` 用 `WiFiClientSecure`（`setInsecure()`），`http://` 用明文 `WiFiClient`。
+- base 从 `g_prefs.getString("base_url", 默认)` 读，串口 `base <url>` 热改，`base`/`status` 可见。
+- **现场诊断（2026-12-30 新增）**：`wifi scan` / `wifi status` / `base test` 三个串口命令。
+  换场地时最费时间的判断是「连不上是密码错、SSID 不存在，还是 AP 在 5GHz 而 ESP32-S3 物理扫不到」，
+  这三个命令把判断从「猜」变成「看」——`wifi scan` 会明确提示 2.4 GHz 可见性与
+  「当前 SSID 不在 2.4 GHz 扫描结果里」，`base test` 直接给出后端可达性。
 
 
+
+### 2.5 换场地 WiFi 重配实测（2026-12-30 19:54–20:00）
+
+**场景**：从旧场地（`外服--szfesco`）换到新场地，M5 StickS3 需重新注入 WiFi 凭据。
+
+**注入路径**：固件已有 `wifi <ssid> <pass>` 串口命令（写 NVS + 立即重连），
+**不需要**重编译、不需要 esptool 改 flash、不需要拆机。
+
+#### 关键结论：ESP32-S3 射频只有 2.4 GHz，5 GHz AP 物理上扫不到
+
+第一次注入 `szpeter_5G` 失败，日志是 `NO_AP_FOUND`——**与密码无关**。
+
+| 观测 | 含义 |
+|---|---|
+| 新场地 AP：`netsh wlan show interfaces` → 频段 **5 GHz**、信道 149、802.11ax | PC 用 Intel AX200 双频卡，能连 |
+| 乐盛 ESP32-S3 数据手册：2.4 GHz Wi-Fi (IEEE 802.11b/g/n)，射频规格「2412 ~ 2484 MHz」 | **ESP32-S3 没有 5 GHz 前端**，扫不到也连不上 5 GHz AP |
+| 同一路由器 BSSID `5c:78:f8:79:1b:**fc**`（5 GHz）与 `5c:78:f8:79:1b:**f8**`（2.4 GHz 信道 6） | 同一台机的两个频段，**SSID 不同名** |
+| 改注 `szpeter` → `STA Connected ... Channel: 6, Auth: WPA2_PSK`，`wifi=3` | 2.4 GHz 一注即通 |
+
+> ⚠️ **教训一：PC 扫不到 ≠ AP 不存在。** PC 双频卡会漫游到 5 GHz，`netsh` 只列出 `szpeter_5G`；
+> 但 2.4 GHz 的 `szpeter` 一直在广播，M5 能扫到。**判断 AP 是否存在要用设备侧实测。**
+
+> ⚠️ **教训二：双频 SSID 不要同名。** 同名时 PC 会自动漫游到 5 GHz（PC 一切正常），
+> 而 ESP32 只在 2.4 GHz 扫描，能否连上完全取决于路由器是否广播同名的 2.4 GHz BSSID，行为不直观。
+
+#### 固件的凭据优先级（`src/main.cpp` `setupWifi()`）
+
+```cpp
+g_wifiSsid = g_prefs.getString("wifi_ssid", "");   // NVS 优先
+if (g_wifiSsid.empty()) g_wifiSsid = GATEWAY_WIFI_SSID;  // 编译期宏兜底
+```
+
+⇒ **NVS 一旦有值，编译期 `M5_WIFI_SSID`/`M5_WIFI_PASS`（`tools/wifi_env.py`）就永远不生效**。
+所以「重编译烙新密码」对已配过网的设备**无效**，必须走串口 `wifi` 命令或离线改 NVS。
+
+实测固件 binary（两个 env 各 1.4 MB）中 `szfesco`/`外服`/`11639133`/`szpeter` **全部 0 命中**
+⇒ 之前的编译**没有**把凭据烤进 flash，密码只存在于 NVS。
+
+#### 新增固件诊断命令（本次改动的产物）
+
+| 命令 | 作用 |
+|---|---|
+| `wifi scan` | 列出本机 2.4 GHz 可见 AP（SSID/RSSI/信道）；目标 SSID 不在结果里时明确提示频段可能 |
+| `wifi status` | 打印当前 SSID/IP/RSSI 与 `WiFi.status()` 的**可读名字** |
+| `base test` | 主动探一次后端，直接给出可达性结论 |
+| `wifi <ssid> <pass>` | 写 NVS 并立即重连（既有） |
+| `base` / `base <url>` | 读/改后端接入地址（既有） |
+
+> `WiFi.status()` 的 **1 是 `WL_NO_SSID_AVAIL`（找不到 SSID），不是「已连接」**——
+> Arduino 的 `wl_status_t` 里 3 才是 `WL_CONNECTED`。实测日志里 `wifi=1` 很容易被误读，故固件现在直接打出名字。
+
+> ⚠️ **另一个同类的坑（2026-12-30 编译期才暴露）：Arduino-ESP32 2.0.x 的扫描 API 语义与直觉相反。**
+>
+> | 写法 | 实际语义 | 踩坑后果 |
+> |---|---|---|
+> | `WiFi.scanNetworks(async=true)` | 成功发起时返回 **`WIFI_SCAN_RUNNING`(-1)**，不是 0，也不是网络数 | 按 `rc < 0` 判失败 → **把成功发起误判成失败**，扫描永远不会启动 |
+> | `WiFi.scanComplete()` | 返回 `int16_t`：`-1`=仍在扫描，`-2`=失败/框架内部超时，`>=0`=完成且**该值就是网络数** | 按 `if (!scanComplete())` 判完成 → 扫描还在跑就去读结果 |
+> | `WiFi.scanCount()` | **这个 API 不存在**（只有私有的 `_scanCount`） | 编译直接失败 |
+>
+> ⇒ 网络数只能取 `scanComplete()` 的返回值。固件已按真实语义实现，
+> 并在 `tools/check_boundary_doc_evidence.py` 里加了断言锁住（防止再写回错误语义）。
+
+#### 本次现场设备映射
+
+| COM | 身份 |
+|---|---|
+| COM4 | M5 StickS3 hub（`458fd35`），peer `BP01A7K2` + `defc` |
+| COM5 | AI Passport 工牌 A7K2 |
+| COM6 | AI Passport 工牌 DEFC |
+
+工牌侧回报 `"waiting for wifi"` / `"106 view unavailable"` ⇒ 断链根因就是 M5 的 WiFi；
+WiFi 一通，BLE 组网 → 106 后端 → 工牌渲染整条链路自动恢复（实测两个 peer 均 state=3，均拿到后端 view）。
 
 ---
 
