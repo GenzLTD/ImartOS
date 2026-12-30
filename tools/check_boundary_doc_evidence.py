@@ -250,6 +250,43 @@ if REGISTRY.exists():
     check("登记册记录 /health 暴露构建信息",
           "git_commit" in reg)
 
+    # --- 2026-12-30 源站修复（looma-zervi commit 8b82589，已部署线上）---
+    looma_nginx = LOOMA.parents[1] / "scripts/looma-nginx.conf"
+    if looma_nginx.exists():
+        ln2 = looma_nginx.read_text(encoding="utf-8")
+        check("looma-nginx.conf 补上了 443 default_server",
+              "listen 443 ssl default_server" in ln2)
+        check("looma-nginx.conf 未匹配 SNI 一律断连",
+              "return 444;" in ln2)
+        check("looma-nginx.conf 限制 /health 仅回环可读",
+              "allow 127.0.0.1;" in ln2 and "deny all;" in ln2)
+        check("looma-nginx.conf 提供公共探活口 /healthz",
+              "location = /healthz" in ln2)
+        check("looma-nginx.conf 定义了鉴权接口限速区",
+              "limit_req_zone" in ln2 and "looma_auth" in ln2)
+        check("looma-nginx.conf 证书路径域名拼写正确",
+              "api.sz" + "bolent.com" in ln2
+              and "api.sz" + "obolent.com" not in ln2)
+        check("looma-nginx.conf 记录了另两台已退租",
+              "107" in ln2 and "161" in ln2)
+
+    check("登记册记录了 443 default_server 漏洞与修复",
+          "443 无 default_server" in reg)
+    check("登记册记录了 /health 403 与 /healthz 替代口",
+          "/healthz" in reg)
+    check("登记册记录了限速 503 实测",
+          "503" in reg)
+    check("登记册记录了回滚对照实验",
+          "回滚对照" in reg)
+    check("登记册记录三处已退租",
+          "已退租" in reg and "47.115.168.107" in reg and "1.14.202.161" in reg)
+    check("登记册记录唯一保留机 106",
+          "唯一保留机" in reg)
+    check("登记册作废了 .com.cn 改指 106 的旧建议",
+          "作废" in reg)
+    check("登记册记录线上仅 1 个站点在 Git 纳管",
+          "5 个 enabled" in reg)
+
     # C4 真缺口：网关确实没有 device-link 路由
     main_rs_text = (ZERVI / "src/main.rs").read_text(encoding="utf-8")
     check("zervi-rust 网关仍无 device-link 路由",
