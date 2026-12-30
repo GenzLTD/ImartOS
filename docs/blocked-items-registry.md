@@ -281,6 +281,13 @@ M5 真实路径 → **200 无回归**。旧配置备份在 `/root/nginx-backup-2
 另在 `looma-zervi/.gitattributes` 补 `*.conf text eol=lf`，消除 Windows CRLF 导致的
 「仓库 blob 与线上文件 sha256 不一致」。
 
+**部署链上还有一个坑（已修）**：`scripts/ci-ssh.sh` 原本只把 4 个**单文件** rsync 到
+`releases/<sha>/scripts/`，新目录 `scripts/nginx/` 根本没被传过去 → `deploy-106` 工作流报
+`FATAL: 缺 scripts/nginx/` 而红（好在 `check_tree` 在**部署前**拦截，线上 106 未被触碰）。
+修复：rsync 源路径写 `$root/scripts/nginx`（**不带尾斜杠**——带尾斜杠会把里面的文件平铺进
+`scripts/`，目录就没了）。修复后 CI 通过，发布树含 4 个 `.conf`，
+`~/looma/current` 已切到 CI 部署的版本，线上 5 个站点文件 sha256 与仓库逐一核对一致。
+
 #### 🔴 站点纳管后立刻暴露的新 P0：门户站的端点表**其实一直在泄露**
 
 把站点文件纳入 Git 后逐个审，第一眼就看出门户站（`sz`+`bolent.com.conf`）只有
