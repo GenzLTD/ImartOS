@@ -47,11 +47,11 @@
 ## 4. 本次额外核实
 
 - 四仓门禁 `check_device_link_contract.py --require-all --require-vectors`：在 LF 干净工作树（Mac/CI 等价环境）为 **99 checks, 0 failed, 0 repositories skipped**（`ai-passport` / `m5` / `PlanetX` 向量副本与真源 sha256 `88496b6f04a0` 一致）。
-- Windows 行尾注意：`PlanetX-harmony@feat/device-link-cloud-view-and-vectors` 未带 `.gitattributes` 锁定向量文件为 LF；Windows checkout 会转 CRLF 导致 sha256 假红。建议 PlanetX 侧补 `.gitattributes`（参考 `ai-passport-pilot/.gitattributes`）。
+- Windows 行尾注意：`PlanetX-harmony@feat/device-link-cloud-view-and-vectors` 的 `.gitattributes` 已补（`6677797`，`docs/device-link-v1.vectors.json text eol=lf`），Windows checkout 假红已修复。
 - ImartOS `tools/check_boundary_doc_evidence.py --scope doc`：**99/99 assertions passed**。
-- 仍需现场拍摄三张牌物理屏幕照片（显示“AI Passport 牌机联调专场 · 入场 / 13:5x 入场”）作为最终视觉证据；串口日志已确认 `verse_app: link display show: AI Passport 牌机联调专场 · 入场`。
+- **牌机屏幕现场目视记录**（用户现场确认，未提供照片）：显示 `AI Passport 牌机联调专场 · 入场`、`13:50 入场`、`本场已结束`、`STATUS degraded`、`TTL 120s`；与 106 关场后 `passport/view` 返回（`status=degraded`、`lines=["13:50 入场","本场已结束"]`、`ttl_s=120`）以及串口日志 `verse_app: link display show: AI Passport 牌机联调专场 · 入场` 一致。若审计需要照片，另行补拍。
 
 ## 5. 后续（Mac 侧）
 
-- 验收证据收齐后关闭场次 `POST /v1/jobfair/events/86f2ddf4-19e6-48f2-924b-795b489b9c8e/close`。
-- 将本文件/上述结果回填 `GenzLTD/docs/docs/local-baseline-ledger.md`。
+- 106 场次已关闭：`POST /v1/jobfair/events/86f2ddf4-19e6-48f2-924b-795b489b9c8e/close` → 200，`status=closed`。
+- 本轮记录已回填 `GenzLTD/docs/docs/local-baseline-ledger.md`（`7a6515b` / `docs/local-baseline-ledger` 分支）。
