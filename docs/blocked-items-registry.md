@@ -227,6 +227,11 @@ GET http://106.52.73.17/healthz
 **当前推荐路径：F + C。** 固件默认 base 已改回 `https://api.`+`szbolent.com`（已备案），
 NVS 里仍可串口 `base <url>` 随时切到任何 base（含明文降级或境外节点），**零重烧**。
 
+> **2026-12-31 现场口径（双方已确认，临时）：** 本机 M5（WiFi `szpeter`）实测解析
+> `api.szbolent.com` 失败（日志 `dns resolve failed host=api.szbolent.com`，三牌 `info=degraded`），
+> 已回退 `base = http://106.52.73.17` 并恢复正常取数（三牌 `已入场·未绑定`）。本期 v1.1 验收
+> 接受该 IP 直连临时口径并登记；待现场 DNS 可解析 `api.szbolent.com` 后按 F 切回 HTTPS 域名。
+
 实现要点（`GenzLTD/m5stack-cores3-lite`，改动在 `src/main.cpp`）：
 - `httpGet()` 按 URL 前缀分支：`https://` 用 `WiFiClientSecure`（`setInsecure()`），`http://` 用明文 `WiFiClient`。
 - base 从 `g_prefs.getString("base_url", 默认)` 读，串口 `base <url>` 热改，`base`/`status` 可见。

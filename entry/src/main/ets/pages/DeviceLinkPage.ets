@@ -117,17 +117,17 @@ struct DeviceLinkPage {
       }
       const hosts: ServiceHosts = await GatewayConfig.resolveHosts(ctx);
       const encodedId: string = encodeURIComponent(peer.shortId);
-      const urls: string[] = [
-        `${hosts.device}/v1/jobfair/passport/view?short_id=${encodedId}`,
-        `${hosts.device}/v1/device-link/result?kind=${RESULT_KIND}&short_id=${encodedId}`
-      ];
       const cloudHost: string = 'https://api.szbolent.com';
       const cloudView: string = `${cloudHost}/v1/jobfair/passport/view?short_id=${encodedId}`;
       const cloudLegacy: string =
         `${cloudHost}/v1/device-link/result?kind=${RESULT_KIND}&short_id=${encodedId}`;
+      const urls: string[] = [cloudView];
       if (hosts.device !== cloudHost) {
-        urls.push(cloudView);
-        urls.push(cloudLegacy);
+        urls.push(`${hosts.device}/v1/jobfair/passport/view?short_id=${encodedId}`);
+      }
+      urls.push(cloudLegacy);
+      if (hosts.device !== cloudHost) {
+        urls.push(`${hosts.device}/v1/device-link/result?kind=${RESULT_KIND}&short_id=${encodedId}`);
       }
       let delivered: boolean = false;
       let lastStatus: number = 0;

@@ -195,3 +195,13 @@
   - **180 秒三卡联合验证**：取数 `gw:0 18/18`、`gw:1 17/17`、`gw:2 18/18`；牌侧主动断链 0 次、DNS 失败 0 次、降级 0 次、Wi-Fi 自愈 0 次。
   - **候选队列化实战闭环**：DEFC 掉线一次（`reason=520` = `BLE_HS_HCI_ERR(0x08)` Connection Timeout）后，hub 自动 `scan candidate → claim target → hello_ack → bound peer` 重连成功。
   - ⇒ **联网的是 hub，牌机全程只跑 BLE**。判定分四层（USB 枚举 / BLE 广播 / hub peer 表 / 牌侧串口），缺一层都不能算「牌在线」。完整日志与逐层判别方法见 `docs/blocked-items-registry.md` §2.9。
+
+## 12. 2026-12-31 双方对齐裁定（本轮 v1.1 验收）
+
+| # | 事项 | 裁定 |
+|---|---|---|
+| A1 | 三张牌机实际身份 | 固定为 **`BP01A7K2`（COM5）/ `BP02C9M4`（COM6）/ `BP03F6P8`（COM7）**；`defc` 原牌因 USB-Serial/JTAG OUT 端点异常已换新牌并刷 `ai-passport-pilot@188e9f8` + `setid BP03F6P8`，`defc` 仅保留 106 历史签到记录，不再作为对拍牌 |
+| A2 | M5 hub 取数 base（临时口径） | 本期验收接受 **`http://106.52.73.17`（IP 直连）** 作为临时口径并登记（与 `blocked-items-registry.md` §2.4 一致）；实测切 `https://api.szbolent.com` 时 M5 所在 WiFi 报 `dns resolve failed` 导致三牌 `degraded`，待现场 DNS 可解析后再切回域名口径 |
+| A3 | 106 联调场次 / 已写入签到 | `event_id=86f2ddf4-19e6-48f2-924b-795b489b9c8e`（`AI Passport 牌机联调专场`）；`BP01A7K2`（13:50 入场）、`BP02C9M4`（13:50 入场）、`BP03F6P8`（13:52 入场）查询均 200 非空，`ZZZZ9999` 为 `empty`；`/j/<event_id>` 落地页 200 且含“确认入场签到” |
+| A4 | ImartOS 取数 host | `passport/view` 优先直连场景域 `https://api.szbolent.com`，本地/其他 host 与 legacy `/v1/device-link/result` 仅作回退（`DeviceLinkPage.ets` 已按此调整） |
+| A5 | `entry_url` 写入 | 本期按允许 `entry_url=""` 处理（ImartOS 提示非硬失败）；固件暂无 `seturl` 命令，是否新增另开 PR 决定 |
