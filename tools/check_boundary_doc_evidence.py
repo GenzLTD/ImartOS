@@ -223,19 +223,24 @@ check("m5stack 没有向量副本（故门禁不计其 vectors check）",
       not list(M5.glob("**/device-link-v1.vectors.json")))
 
 #@group contract-ai-m5
-# --- §11 固件分支：仍存在且领先 ---
-for repo, branch, expect_ahead in [
-    (M5, "feat/softap-provisioning", "1"),
-]:
-    ref = f"origin/{branch}"
-    exists = git_ok(repo, "rev-parse", "--verify", ref)
-    check(f"{repo.name}: {branch} 分支仍在远端", exists)
-    if exists:
-        ahead = subprocess.run(
-            ["git", "-C", str(repo), "rev-list", "--count",
-             f"origin/{'master' if repo == AI else 'main'}..{ref}"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
-        check(f"{repo.name}: {branch} 领先 {expect_ahead} 提交", ahead == expect_ahead, f"ahead={ahead}")
+# --- §11 固件分支：SoftAP 已并入 main，远端分支已删除 ---
+# 2026-12-31：m5 的 feat/softap-provisioning 已通过 PR #6 合入 main（16c4054），
+# 旧分支随后删除。此前「分支仍在远端 / 领先 1 个提交 / main 不含 SoftAP」三条断言
+# 描述的是合并前的旧事实，合并后全部失效（2026-12-31 09:20 定时巡检 188/192 失败）。
+# 改法沿用本文件既有的先例（见下方 ai-passport 短号分支的处理）：
+#   「分支还在」⇒ 断言「能力在默认分支上」。
+_m5_main = git_ok(M5, "rev-parse", "--verify", "origin/main")
+_m5_src = M5 / "src/main.cpp"
+_m5_main_text = (_m5_src.read_text(encoding="utf-8", errors="replace")
+                 if _m5_src.is_file() else "")
+check("m5stack-cores3-lite: SoftAP 配网门户已在 main（PR #6 已合入）",
+      _m5_main and "startProvisioningPortal" in _m5_main_text)
+check("m5stack-cores3-lite: 配网态确实跳过 handleSerialConfig（缺陷仍在，归属改为 main）",
+      "g_provisioningActive" in _m5_main_text
+      and "loopProvisioning();" in _m5_main_text)
+check("m5stack-cores3-lite: feat/softap-provisioning 分支确已从远端删除（记录现状）",
+      not git_ok(M5, "rev-parse", "--verify",
+                 "origin/feat/softap-provisioning"))
 
 # --- 2026-12-31：ai-passport 的 feat/badge-short-id-provisioning 远端分支已被删除 ---
 # 短号 provisioning 的能力已并入 master（main/identity_app.c 的 short_id / entry_url 校验，
@@ -452,19 +457,17 @@ if REGISTRY.exists():
 
 #@group contract-m5
 if REGISTRY.exists():
-    # m5: main 分支不含 SoftAP，只有 softap 分支含 —— 登记册的核心论断
+    # m5: SoftAP 配网门户已于 2026-12-31 通过 PR #6 合入 main（16c4054），
+    # 旧 feat/softap-provisioning 分支随之删除。原先「main 不含 SoftAP /
+    # softap 分支含」是合并前的论断，合并后与事实相反（2026-12-31 09:20
+    # 定时巡检 188/192 失败）。改为断言合并后的真实状态。
     m5_main = subprocess.run(
         ["git", "-C", str(M5), "show", "origin/main:src/main.cpp"],
         capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
-    m5_softap = subprocess.run(
-        ["git", "-C", str(M5), "show", "origin/feat/softap-provisioning:src/main.cpp"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
-    check("m5 main 分支确实不含 SoftAP 逻辑",
-          "startProvisioningPortal" not in m5_main)
-    check("m5 softap 分支确实含 SoftAP 逻辑",
-          "startProvisioningPortal" in m5_softap)
-    check("m5 softap 固件配网态跳过 handleSerialConfig（登记册的缺陷论断）",
-          "g_provisioningActive" in m5_softap and "handleSerialConfig();" in m5_softap)
+    check("m5 main 分支确实含 SoftAP 逻辑（PR #6 已合入）",
+          "startProvisioningPortal" in m5_main)
+    check("m5 配网态确实跳过 handleSerialConfig（缺陷仍在，归属改为 main）",
+          "g_provisioningActive" in m5_main and "loopProvisioning();" in m5_main)
 
 #@group doc
 if REGISTRY.exists():
