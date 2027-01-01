@@ -936,28 +936,33 @@ handleSerialConfig();
 
 - 后果：设备处于配网门户态时，`wifi <ssid> <pass>` / `wifi-reset` / `status` **静默失效**（实测下发 34 字节命令，零回应）。
 - 影响面：这是 README 明确承诺的调试通道（README「The serial console (115200 baud) also supports `wifi <ssid> <pass>` and `wifi-reset`」），实际在配网态不可用。
-- 建议动作：把 `handleSerialConfig()` 移入 provisioning 分支，或在 `loopProvisioning()` 内调用。属 `m5stack-cores3-lite` 的 `feat/softap-provisioning` 分支（**该分支至今未开 PR**）。
+- 建议动作：把 `handleSerialConfig()` 移入 provisioning 分支，或在 `loopProvisioning()` 内调用。
+- **2026-12-31 更新**：SoftAP 门户已通过 m5stack-cores3-lite PR #6 合入 main（`16c4054`），该缺陷**在 main 上依然存在**（`loop()` 仍先 `loopProvisioning()` 后 `return`，再往下才 `handleSerialConfig()`）。缺陷归属由「未开 PR 的分支」变为「main 本身」，**修复动作不变**。
 
 ### 3.4 🟡 m5 + PlanetX 补向量副本，同变更开启 `--require-vectors`
 
-现状（实测）：
+现状（实测，2026-01-01）：
 
 | 仓 | `device-link-v1.vectors.json` |
 |---|---|
-| ai-passport-pilot | ✅ `tests/vectors/` |
-| m5stack-cores3-lite | ❌ 缺 |
-| PlanetX-harmony | ❌ 缺（`device-link-v1.md` 也缺） |
+| ai-passport-pilot | ✅ `tests/vectors/`（PR #35 已合入） |
+| m5stack-cores3-lite | ⏳ 缺（**已备好**：分支 `chore/device-link-vectors-copy` @ `18f580a`，未开 PR） |
+| PlanetX-harmony | ⏳ 缺（**已备好**：分支 `feat/device-link-cloud-view-and-vectors` @ `6677797`，未开 PR） |
 
 - `ImartOS/tools/check_device_link_contract.py --require-vectors` 开关已备好（默认关，97 checks；开启后 99 checks）。
 - 已有正向验证：`tools/test_contract_checker_vectors.py` 固定三种行为（默认绿 / 开启后红 / 补上逐字节副本后转绿），**3/3 通过**。
-- 建议动作：m5 → `tests/vectors/device-link-v1.vectors.json`，PlanetX → `docs/device-link-v1.vectors.json`，**在同一个变更内**开启开关（否则门禁会立刻变红）。
+- **两个待合分支的副本已逐字节核对**：m5 `18f580a` 与 PlanetX `6677797` 的副本均为 5949 字节、sha256 `88496b6f04a0…`，与 ImartOS 权威版**字节一致**（实测：当前默认分支开启 `--require-vectors` → `99 checks, 2 failed`（两仓缺副本）；改用这两个分支的内容后 → `99 checks, 0 failed, 0 skipped`）。
+- 建议动作：先把这两个分支走 PR 合入，再开 `--require-vectors`（**否则门禁会立刻变红**）。开启后还应把 ImartOS 的 `required_status_checks` 补上对应 context，否则该开关不受门禁保护。
 
-### 3.5 🟡 m5 `feat/softap-provisioning` 分支未开 PR
 
-- 该分支 `d7a6dd6`（`src/main.cpp` +249 / README +20）**是当前真机上运行的固件**，含 SoftAP 配网门户这一关键能力。
-- `origin/main` **不含** SoftAP 逻辑（`startProvisioningPortal` / `softAP` 零命中），只有该分支有（6 处命中）。
-- 风险：任何人从 main 重刷固件就会**丢失配网能力**，设备再也无法自助换网络。
-- 建议动作：开 PR 合入 main（可同时带上 3.3 的串口修复）。注意 ruleset `30658249` 要求 1 approve + 3 项必过 check（`host tests` / 两个 PlatformIO 构建），作者不可自批，需 `szpeter2026` 或 `zervi-genz` 评审。
+### 3.5 ✅ m5 SoftAP 配网门户已合入 main（原 `feat/softap-provisioning` 分支未开 PR）
+
+- **已于 2026-12-31 通过 m5stack-cores3-lite PR #6 合入 main（`16c4054`）**，评审人 `zervi-genz`（非作者）。
+- 该 PR 把 SoftAP 配网门户（`startProvisioningPortal` / `htmlEscape` / `handlePortalSave` / `loopProvisioning`）带进 `origin/main`；合并前该分支曾落后 main 6 个提交，已先 rebase 再开 PR，**未把旧逻辑带回来**。
+- 合并后 `origin/main` 已含 SoftAP 逻辑（`startProvisioningPortal` 命中），旧 `feat/softap-provisioning` 分支已删除。
+- 顺带修掉的缺陷：配网态原先仍会执行 `handleSerialConfig()`；现由 `g_provisioningActive` 分支在 `loop()` 里直接 `loopProvisioning()` 后返回。
+- 遗留（不阻塞）：SoftAP 门户**无鉴权**（同射频范围内任何设备可提交 SSID/口令）+ 口令明文存 NVS ⇒ 出货前需加超时或串口确认。
+
 
 ### 3.6 🟡 zervi-rust PR #28 挂起近 2 个月
 
